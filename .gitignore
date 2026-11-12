@@ -1,0 +1,23 @@
+# Build output
+build/
+
+# Stitched panoramas and other run outputs written outside build/
+*.out.png
+*.out.jpg
+
+# Profiler reports (Nsight Systems / Nsight Compute)
+*.nsys-rep
+*.ncu-rep
+*.qdrep
+*.sqlite
+
+# Jupyter
+.ipynb_checkpoints/
+
+# clangd / editors / OS
+.cache/
+compile_commands.json
+.vscode/
+.idea/
+*.swp
+.DS_Store
