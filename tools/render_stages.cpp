@@ -141,13 +141,119 @@ auto coverage(const ImageView& a, const ImageView& b, const Mapping& mapping) ->
   return out;
 }
 
-auto save(const std::string& dir, const char* name, const OwnedImage& img) -> void {
-  const auto path = dir + "/" + name;
-  if (!stbi_write_jpg(path.c_str(), (int)img.width, (int)img.height, (int)kChannels, img.buffer.get(), 90)) {
-    println(stderr, "failed to write {}", path);
-    std::exit(1);
+constexpr auto kGreen = Rgb{60, 230, 60}, kRed = Rgb{240, 50, 50}, kYellow = Rgb{255, 220, 0}, kCyan = Rgb{0, 220, 255};
+
+// The input pair and the directory the figures are written to.
+struct Figures {
+  std::string dir;
+  ImageView a;
+  ImageView b;
+
+  auto save(const char* name, const OwnedImage& img) const -> void {
+    const auto path = dir + "/" + name;
+    if (!stbi_write_jpg(path.c_str(), (int)img.width, (int)img.height, (int)kChannels, img.buffer.get(), 90)) {
+      println(stderr, "failed to write {}", path);
+      std::exit(1);
+    }
+    println(stdout, "wrote {} ({}x{})", path, img.width, img.height);
   }
-  println(stdout, "wrote {} ({}x{})", path, img.width, img.height);
+};
+
+// Stage 1: a zoomed crop of A, grayscale next to blurred.
+auto figure_preprocess(const Figures& f, const Preprocessed& pre_a) -> void {
+  const auto crop = Rect{
+      .x0 = f.a.width * 7 / 20,
+      .y0 = f.a.height * 5 / 18,
+      .width = f.a.width / 4,
+      .height = f.a.height / 4,
+  };
+  const auto gray = crop_zoom(gray_to_rgb(pre_a.gray), crop, 3);
+  const auto blurred = crop_zoom(gray_to_rgb(pre_a.blurred), crop, 3);
+  f.save("01_preprocess.jpg", side_by_side(view(gray), view(blurred)));
+}
+
+// Stage 2: keypoints on both grayscale images.
+auto figure_keypoints(const Figures& f, const std::array<Preprocessed, 2>& pre,
+                      const std::array<std::unique_ptr<KeypointList>, 2>& keypoints) -> void {
+  auto img = side_by_side(view(gray_to_rgb(pre[0].gray)), view(gray_to_rgb(pre[1].gray)));
+  for (auto s = 0; s < 2; ++s)
+    for (auto i = uint32_t{0}; i < keypoints[s]->len; ++i) {
+      const auto& k = keypoints[s]->data[i];
+      circle(img, {(float)k.x + (float)(s * f.a.width), (float)k.y}, 4, kGreen, 2);
+    }
+  f.save("02_keypoints.jpg", img);
+}
+
+// Stage 3: the orientation of every keypoint in A.
+auto figure_orientation(const Figures& f, const GrayImage& blurred_a, const KeypointList& kps_a) -> void {
+  auto img = gray_to_rgb(blurred_a);
+  for (auto i = uint32_t{0}; i < kps_a.len; ++i) {
+    const auto& k = kps_a.data[i];
+    const auto angle = 2 * std::numbers::pi_v<float> * (float)orientation_bin(blurred_a, k.x, k.y) / kAngleBins;
+    const auto p = Point2{(float)k.x, (float)k.y};
+    circle(img, p, 5, kYellow, 1);
+    line(img, p, {p.x + 12 * std::cos(angle), p.y + 12 * std::sin(angle)}, kRed, 2);
+  }
+  f.save("03_orientation.jpg", img);
+}
+
+// Stage 3: keypoint k's patch, enlarged, with its first 64 BRIEF tests
+// (green: bit set, I(p) < I(q); red: bit clear).
+auto figure_brief_pattern(const Figures& f, const GrayImage& blurred_a, const Keypoint& k, const Descriptor& d)
+    -> void {
+  constexpr auto kZoom = uint32_t{12};
+  constexpr auto kHalf = (uint32_t)kPatchRadius + 5;
+  const auto around = Rect{
+      .x0 = (uint32_t)k.x - kHalf,
+      .y0 = (uint32_t)k.y - kHalf,
+      .width = 2 * kHalf + 1,
+      .height = 2 * kHalf + 1,
+  };
+  auto patch = crop_zoom(gray_to_rgb(blurred_a), around, kZoom);
+  const auto to_patch = [&](int32_t dx, int32_t dy) {
+    return Point2{(float)((int32_t)kHalf + dx) * kZoom + kZoom / 2.0f, (float)((int32_t)kHalf + dy) * kZoom + kZoom / 2.0f};
+  };
+  circle(patch, to_patch(0, 0), (float)kPatchRadius * kZoom, kYellow, 2);
+  const auto& pattern = kBriefPatterns[orientation_bin(blurred_a, k.x, k.y)];
+  for (auto i = int32_t{0}; i < 64; ++i) {
+    const auto* t = pattern[i];
+    const auto set = (d.bits[i / 32] >> (i % 32)) & 1;
+    line(patch, to_patch(t[0], t[1]), to_patch(t[2], t[3]), set ? kGreen : kRed, 2);
+  }
+  f.save("03_brief_pattern.jpg", patch);
+}
+
+// Stage 4: every match, one color each.
+auto figure_matches(const Figures& f, const CorrespondenceList& cs) -> void {
+  auto img = side_by_side(f.a, f.b);
+  for (auto i = uint32_t{0}; i < cs.len; ++i) {
+    const auto& c = cs.data[i];
+    line(img, c.a, {c.b.x + (float)f.a.width, c.b.y}, palette(i), 1);
+  }
+  f.save("04_matches.jpg", img);
+}
+
+// Stage 5: RANSAC inliers (green) and outliers (red) under h.
+auto figure_ransac(const Figures& f, const CorrespondenceList& cs, const Homography& h) -> void {
+  auto img = side_by_side(f.a, f.b);
+  for (auto i = uint32_t{0}; i < cs.len; ++i) {
+    const auto& c = cs.data[i];
+    line(img, c.a, {c.b.x + (float)f.a.width, c.b.y}, is_inlier(h, c) ? kGreen : kRed, 1);
+  }
+  f.save("05_ransac.jpg", img);
+}
+
+// Stage 6: planar and cylindrical mappings of the pair with a grid drawn on
+// it, the cylindrical coverage and blend weights, and both panoramas.
+auto figure_projections(const Figures& f, const PlanarMapping& planar, const CylindricalMapping& cylindrical) -> void {
+  auto grid_a = copy_of(f.a), grid_b = copy_of(f.b);
+  grid(grid_a, 64, kYellow);
+  grid(grid_b, 64, kCyan);
+  f.save("06_grid_planar.jpg", warp_blend(view(grid_a), view(grid_b), planar));
+  f.save("06_grid_cylindrical.jpg", warp_blend(view(grid_a), view(grid_b), cylindrical));
+  f.save("06_weights_cylindrical.jpg", coverage(f.a, f.b, cylindrical));
+  f.save("07_panorama_planar.jpg", warp_blend(f.a, f.b, planar));
+  f.save("07_panorama.jpg", warp_blend(f.a, f.b, cylindrical));
 }
 
 }  // namespace
@@ -157,121 +263,40 @@ auto main(int argc, char** argv) -> int {
     println(stderr, "usage: {} <image_a> <image_b> <output_dir>", argv[0]);
     return 1;
   }
-  const auto dir = std::string{argv[3]};
-  const auto a = load_image(argv[1]), b = load_image(argv[2]);
-  constexpr auto kGreen = Rgb{60, 230, 60}, kRed = Rgb{240, 50, 50}, kYellow = Rgb{255, 220, 0}, kCyan = Rgb{0, 220, 255};
+  const auto figures = Figures{.dir = argv[3], .a = load_image(argv[1]), .b = load_image(argv[2])};
+  const auto& a = figures.a;
+  const auto& b = figures.b;
+  figures.save("00_input.jpg", side_by_side(a, b));
 
-  save(dir, "00_input.jpg", side_by_side(a, b));
-
-  // Stage 1: a zoomed crop of A, grayscale next to blurred.
   const auto pre = std::array{preprocess(a), preprocess(b)};
-  {
-    const auto crop = Rect{
-        .x0 = a.width * 7 / 20,
-        .y0 = a.height * 5 / 18,
-        .width = a.width / 4,
-        .height = a.height / 4,
-    };
-    const auto gray = crop_zoom(gray_to_rgb(pre[0].gray), crop, 3);
-    const auto blurred = crop_zoom(gray_to_rgb(pre[0].blurred), crop, 3);
-    save(dir, "01_preprocess.jpg", side_by_side(view(gray), view(blurred)));
-  }
+  figure_preprocess(figures, pre[0]);
 
-  // Stage 2: keypoints on the grayscale images.
   const auto keypoints = std::array{detect(pre[0].gray), detect(pre[1].gray)};
-  {
-    auto img = side_by_side(view(gray_to_rgb(pre[0].gray)), view(gray_to_rgb(pre[1].gray)));
-    for (auto s = 0; s < 2; ++s)
-      for (auto i = uint32_t{0}; i < keypoints[s]->len; ++i) {
-        const auto& k = keypoints[s]->data[i];
-        circle(img, {(float)k.x + (float)(s * a.width), (float)k.y}, 4, kGreen, 2);
-      }
-    save(dir, "02_keypoints.jpg", img);
-  }
+  figure_keypoints(figures, pre, keypoints);
 
-  // Stage 3: orientation of every keypoint in A, and one BRIEF pattern.
   const auto descriptors = std::array{describe(pre[0].blurred, *keypoints[0]), describe(pre[1].blurred, *keypoints[1])};
-  {
-    auto img = gray_to_rgb(pre[0].blurred);
-    for (auto i = uint32_t{0}; i < keypoints[0]->len; ++i) {
-      const auto& k = keypoints[0]->data[i];
-      const auto angle = 2 * std::numbers::pi_v<float> * (float)orientation_bin(pre[0].blurred, k.x, k.y) / kAngleBins;
-      const auto p = Point2{(float)k.x, (float)k.y};
-      circle(img, p, 5, kYellow, 1);
-      line(img, p, {p.x + 12 * std::cos(angle), p.y + 12 * std::sin(angle)}, kRed, 2);
-    }
-    save(dir, "03_orientation.jpg", img);
+  figure_orientation(figures, pre[0].blurred, *keypoints[0]);
+  figure_brief_pattern(figures, pre[0].blurred, keypoints[0]->data[0], descriptors[0]->data[0]);
 
-    // The strongest keypoint's patch, enlarged, with its first 64 BRIEF tests
-    // (green: bit set, I(p) < I(q); red: bit clear).
-    constexpr auto kZoom = uint32_t{12};
-    constexpr auto kHalf = (uint32_t)kPatchRadius + 5;
-    const auto& k = keypoints[0]->data[0];
-    const auto around = Rect{
-        .x0 = (uint32_t)k.x - kHalf,
-        .y0 = (uint32_t)k.y - kHalf,
-        .width = 2 * kHalf + 1,
-        .height = 2 * kHalf + 1,
-    };
-    auto patch = crop_zoom(gray_to_rgb(pre[0].blurred), around, kZoom);
-    const auto to_patch = [&](int32_t dx, int32_t dy) {
-      return Point2{(float)((int32_t)kHalf + dx) * kZoom + kZoom / 2.0f, (float)((int32_t)kHalf + dy) * kZoom + kZoom / 2.0f};
-    };
-    circle(patch, to_patch(0, 0), (float)kPatchRadius * kZoom, kYellow, 2);
-    const auto& pattern = kBriefPatterns[orientation_bin(pre[0].blurred, k.x, k.y)];
-    for (auto i = int32_t{0}; i < 64; ++i) {
-      const auto* t = pattern[i];
-      const auto set = (descriptors[0]->data[0].bits[i / 32] >> (i % 32)) & 1;
-      line(patch, to_patch(t[0], t[1]), to_patch(t[2], t[3]), set ? kGreen : kRed, 2);
-    }
-    save(dir, "03_brief_pattern.jpg", patch);
-  }
-
-  // Stage 4: matches, one color each.
   const auto matches = match(*descriptors[0], *descriptors[1]);
   const auto cs = correspondences(*keypoints[0], *keypoints[1], *matches);
-  {
-    auto img = side_by_side(a, b);
-    for (auto i = uint32_t{0}; i < cs->len; ++i) {
-      const auto& c = cs->data[i];
-      line(img, c.a, {c.b.x + (float)a.width, c.b.y}, palette(i), 1);
-    }
-    save(dir, "04_matches.jpg", img);
-  }
+  figure_matches(figures, *cs);
 
-  // Stage 5: RANSAC inliers (green) and outliers (red).
   const auto ransac_result = ransac(*cs);
   if (!ransac_result) {
     println(stderr, "no homography found");
     return 1;
   }
-  const auto& h = ransac_result->h;
-  {
-    auto img = side_by_side(a, b);
-    for (auto i = uint32_t{0}; i < cs->len; ++i) {
-      const auto& c = cs->data[i];
-      line(img, c.a, {c.b.x + (float)a.width, c.b.y}, is_inlier(h, c) ? kGreen : kRed, 1);
-    }
-    save(dir, "05_ransac.jpg", img);
-  }
+  figure_ransac(figures, *cs, ransac_result->h);
 
-  // Stage 6: planar and cylindrical mappings of the same images with a grid
-  // drawn on them, their coverage and blend weights, and both panoramas.
-  const auto planar = planar_mapping(a, b, h);
-  const auto camera = camera_from_homography(h, a, b);
+  const auto planar = planar_mapping(a, b, ransac_result->h);
+  const auto camera = camera_from_homography(ransac_result->h, a, b);
   const auto cylindrical = camera ? cylindrical_mapping(a, b, *camera) : std::nullopt;
   if (!planar || !cylindrical) {
     println(stderr, "this pair has no planar or no cylindrical mapping; pick a pair taken at one zoom");
     return 1;
   }
-  auto grid_a = copy_of(a), grid_b = copy_of(b);
-  grid(grid_a, 64, kYellow);
-  grid(grid_b, 64, kCyan);
-  save(dir, "06_grid_planar.jpg", warp_blend(view(grid_a), view(grid_b), *planar));
-  save(dir, "06_grid_cylindrical.jpg", warp_blend(view(grid_a), view(grid_b), *cylindrical));
-  save(dir, "06_weights_cylindrical.jpg", coverage(a, b, *cylindrical));
-  save(dir, "07_panorama_planar.jpg", warp_blend(a, b, *planar));
-  save(dir, "07_panorama.jpg", warp_blend(a, b, *cylindrical));
+  figure_projections(figures, *planar, *cylindrical);
 
   println(stdout, "keypoints {} / {}, matches {}, inliers {}, f {:.1f} px", keypoints[0]->len, keypoints[1]->len,
           matches->len, ransac_result->inliers, camera->f);
