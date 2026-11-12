@@ -550,6 +550,30 @@ auto corners_of(const ImageView& img) -> std::array<Point2, 4> {
   return {Point2{0, 0}, Point2{w, 0}, Point2{0, h}, Point2{w, h}};
 }
 
+struct Ray {
+  float x;
+  float y;
+  float z;
+};
+
+// R * d: a ray in B's camera frame turned into A's.
+auto rotate(const float* r, Ray d) -> Ray {
+  return {
+      .x = r[0] * d.x + r[1] * d.y + r[2] * d.z,
+      .y = r[3] * d.x + r[4] * d.y + r[5] * d.z,
+      .z = r[6] * d.x + r[7] * d.y + r[8] * d.z,
+  };
+}
+
+// R^T * d: a ray in A's camera frame turned into B's.
+auto rotate_transposed(const float* r, Ray d) -> Ray {
+  return {
+      .x = r[0] * d.x + r[3] * d.y + r[6] * d.z,
+      .y = r[1] * d.x + r[4] * d.y + r[7] * d.z,
+      .z = r[2] * d.x + r[5] * d.y + r[8] * d.z,
+  };
+}
+
 // H' = T_A^-1 * H * T_B, normalized to H'[8] == 1: H with both origins moved
 // to the image centers.
 auto centered(const Homography& h, Point2 ca, Point2 cb) -> std::optional<Mat3> {
@@ -608,23 +632,31 @@ auto rotation_from_centered(const Mat3& m, float f) -> std::optional<Mat3> {
   return r;
 }
 
-// The homography the camera model implies: T_A K R K^-1 T_B^-1.
-auto model_homography(const Camera& camera, Point2 ca, Point2 cb) -> Homography {
-  const auto f = camera.f;
-  auto r = Mat3{};
-  std::copy_n(camera.r, 9, r.begin());
-  const auto k = Mat3{f, 0, 0, 0, f, 0, 0, 0, 1}, k_inv = Mat3{1 / f, 0, 0, 0, 1 / f, 0, 0, 0, 1};
-  const auto ta = Mat3{1, 0, ca.x, 0, 1, ca.y, 0, 0, 1}, tb_inv = Mat3{1, 0, -cb.x, 0, 1, -cb.y, 0, 0, 1};
-  const auto hm = mul3(ta, mul3(k, mul3(r, mul3(k_inv, tb_inv))));
-  return Homography{.m = {hm[0], hm[1], hm[2], hm[3], hm[4], hm[5], hm[6], hm[7], hm[8]}};
+// Ray through pixel p of an image centered at c, in that camera's frame.
+auto ray_through(Point2 p, Point2 c, float f) -> Ray {
+  return {.x = (p.x - c.x) / f, .y = (p.y - c.y) / f, .z = 1};
 }
 
-// Whether `model` maps each of B's corners within max_error px of where h does.
-auto reproduces(const Homography& h, const Homography& model, const ImageView& b, float max_error) -> bool {
+auto angle_between(Ray d, Ray e) -> float {
+  const auto dot = d.x * e.x + d.y * e.y + d.z * e.z;
+  const auto norms = std::sqrt((d.x * d.x + d.y * d.y + d.z * d.z) * (e.x * e.x + e.y * e.y + e.z * e.z));
+  return std::acos(std::min(1.0f, dot / norms));
+}
+
+// Whether the camera reproduces h: for each of B's corners, the ray h implies
+// in A's frame and the ray the camera implies (R times B's ray) differ by at
+// most max_error px, measured as f times their angle. An angle, unlike a
+// distance in A's image plane, isn't inflated by perspective for corners far
+// off A's axis.
+auto reproduces(const Homography& h, const Camera& camera, const ImageView& a, const ImageView& b, float max_error)
+    -> bool {
+  const auto ca = center_of(a), cb = center_of(b);
   for (const auto corner : corners_of(b)) {
-    auto p = Point2{}, q = Point2{};
-    if (!project(h, corner, p) || !project(model, corner, q)) return false;
-    if (!(std::hypot(p.x - q.x, p.y - q.y) <= max_error)) return false;
+    auto p = Point2{};
+    if (!project(h, corner, p)) return false;
+    const auto by_h = ray_through(p, ca, camera.f);
+    const auto by_camera = rotate(camera.r, ray_through(corner, cb, camera.f));
+    if (!(camera.f * angle_between(by_h, by_camera) <= max_error)) return false;
   }
   return true;
 }
@@ -643,32 +675,8 @@ auto camera_from_homography(const Homography& h, const ImageView& a, const Image
 
   auto camera = Camera{.f = f, .r = {}};
   std::copy(r->begin(), r->end(), camera.r);
-  if (!reproduces(h, model_homography(camera, ca, cb), b, kMaxCameraModelError * width)) return std::nullopt;
+  if (!reproduces(h, camera, a, b, kMaxCameraModelError * width)) return std::nullopt;
   return camera;
-}
-
-struct Ray {
-  float x;
-  float y;
-  float z;
-};
-
-// R * d: a ray in B's camera frame turned into A's.
-auto rotate(const float* r, Ray d) -> Ray {
-  return {
-      .x = r[0] * d.x + r[1] * d.y + r[2] * d.z,
-      .y = r[3] * d.x + r[4] * d.y + r[5] * d.z,
-      .z = r[6] * d.x + r[7] * d.y + r[8] * d.z,
-  };
-}
-
-// R^T * d: a ray in A's camera frame turned into B's.
-auto rotate_transposed(const float* r, Ray d) -> Ray {
-  return {
-      .x = r[0] * d.x + r[3] * d.y + r[6] * d.z,
-      .y = r[1] * d.x + r[4] * d.y + r[7] * d.z,
-      .z = r[2] * d.x + r[5] * d.y + r[8] * d.z,
-  };
 }
 
 // Pixel where the ray hits an image centered at c with focal length f. False

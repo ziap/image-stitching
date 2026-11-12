@@ -106,7 +106,7 @@ the origin to the image center:
 
 1. **Focal length:** `M = K⁻¹ H' K` must be a scaled rotation, so its first two columns, and its first two rows, are orthogonal and of equal length. Each pair of constraints gives f² in closed form (Shum & Szeliski; OpenCV's `focalsFromHomography` uses the same formulas). f must give a horizontal field of view between about 11° and 120°.
 2. **Rotation:** `R = K⁻¹ H' K`, scaled to det 1 and orthonormalized.
-3. **Model check:** the camera model must reproduce H; rebuilt from f and R, it may move B's corners at most 5% of the image width from where H puts them. Otherwise, for example when the two shots used different zoom, the panorama falls back to planar.
+3. **Model check:** the camera model must reproduce H. For each of B's corners, the ray H implies and the ray the camera implies (R times B's own ray) may differ by at most 5% of the image width, measured as f times the angle between them. An angle doesn't grow with perspective the way a distance in A's image plane does, so large rotations aren't penalized. Otherwise, for example when the two shots used different zoom, the panorama falls back to planar.
 4. **Mapping:** canvas pixel `(u, v)` is the ray `d = (sin(u/f), v/f, cos(u/f))` in A's camera frame. It lands in A at `f·(dₓ, d_y)/d_z + c_A`, and in B at the same projection of `Rᵀ·d`, plus `c_B`.
 
 For this pair, f = 1290 px (a 52.8° horizontal field of view), and the model

@@ -141,9 +141,11 @@ inline constexpr auto kMinInliers = uint32_t{12};
 // since straight edges map to curves.
 inline constexpr auto kMinFocalScale = 0.3f;
 inline constexpr auto kMaxFocalScale = 5.0f;
-// The camera model must reproduce H: rebuilt as T_A K R K^-1 T_B^-1, it may
-// move none of B's corners further than this fraction of A's width from where
-// H puts them. Otherwise (e.g. the two shots used different zoom) the
+// The camera model must reproduce H: for each of B's corners, the ray H
+// implies and the ray the camera implies (R times B's ray) may differ by at
+// most this fraction of A's width, measured as f times their angle (so the
+// check doesn't tighten with the rotation the way a distance in A's image
+// plane would). Otherwise (e.g. the two shots used different zoom) the
 // panorama falls back to planar.
 inline constexpr auto kMaxCameraModelError = 0.05f;
 inline constexpr auto kBorderSampleStep = uint32_t{16};
