@@ -1,0 +1,30 @@
+# AGENTS.md
+
+CUDA panorama stitcher (course project, see `requirements.pdf`). Build with `./build.sh`; binary is `build/stitch`.
+
+## C++ style
+
+- C++20. No C++23 features (Colab's GCC 13 lacks `<print>`); print with the local `println(FILE*, fmt, ...)` helper built on `std::format`.
+- Use `auto` whenever possible, including trailing return types: `auto f(int32_t x) -> uint8_t`, `auto main(int argc, char** argv) -> int`, `using Fn = auto (*)(T) -> R;`.
+- Initialize structs with designated initializers: `auto img = GrayImage{.width = w, .height = h, .buffer = ...};`
+- Non-owning string parameters are `std::string_view`. Use `const char*` only when the value is passed to a C API that needs a null-terminated string (stb, `fopen`).
+- Use `std::string_view` members (`starts_with`, `ends_with`, `==`) instead of `strcmp`/`strlen`.
+- Owning buffers are `std::unique_ptr<T[]>`; allocate with `std::make_unique_for_overwrite` when every element is written next, `std::make_unique` when zeroing is needed.
+- Use explicitly sized integers (`uint8_t`, `uint32_t`, `uint64_t`, `int32_t`, ...) instead of `size_t`, `unsigned`, `int`, `long`, except where an external signature requires them (`main`, stb).
+- Compute buffer offsets in `uint64_t` to avoid 32-bit overflow on 4K images.
+- Internal helpers go in an anonymous namespace; headers expose only the public entry point.
+- Code must compile without warnings under `build.sh` flags with both `clang++` and `g++`.
+
+## Project structure
+
+- `src/common.h`: shared types (`Image<Storage>`, `ImageView`, `OwnedImage`, `GrayImage`, `StitchFn`) and every algorithm parameter.
+- Each version `vN` lives in `src/vN.{h,cpp}` (or `.cu`) and exposes exactly `auto stitch_vN(ImageView images[2]) -> OwnedImage`. Register it in `kVersions` in `src/main.cpp`.
+- `vendor/` holds stb headers, pinned to commit `c16853e` (newer master breaks `stbi_write_*`). Don't update them from master. They are included with `-isystem`, so don't fix their warnings.
+- Keep `.clangd` flags in sync with `build.sh`.
+
+## Algorithm rules
+
+- Every version uses the same methods and parameters. Parameters live in `common.h` only, never as literals in a version.
+- Prefer integer / fixed-point arithmetic so GPU versions match V0 byte for byte; verify new stages against V0 (or an independent reference) by exact comparison.
+- Images are interleaved 8-bit RGB (`kChannels = 3`); grayscale images are one byte per pixel.
+- Test data is in `test-images/{small,medium,large}/imgN.jpg`; pairs are (1,2), (3,4), (5,6), odd = left/A. Keep `test-images/SOURCES.md` (license attribution).
