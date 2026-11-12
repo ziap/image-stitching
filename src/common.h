@@ -110,6 +110,66 @@ inline constexpr auto kRatioNum = uint32_t{4};
 inline constexpr auto kRatioDen = uint32_t{5};
 inline constexpr auto kMaxMatchDistance = uint32_t{64};
 
+// ---- Stage 5: homography (RANSAC) parameters -------------------------------
+
+// Fixed iteration count, no early termination, so every version tests the
+// same hypotheses. All samples are drawn up front from Generator seeded with
+// kRansacSeed: sample k is the k-th group of 4 distinct match indices.
+inline constexpr auto kRansacIterations = uint32_t{2000};
+inline constexpr uint64_t kRansacSeed[4] = {
+    0xd472101461391588, 0xd2b793eb7b42b2bf, 0x7403f99e72f55d79, 0xe6ebebfe2ab82b79,
+};
+// A match is an inlier when H maps B's point within this many pixels of A's.
+inline constexpr auto kInlierThreshold = 3.0f;
+// Fewer inliers than this means no reliable homography.
+inline constexpr auto kMinInliers = uint32_t{12};
+
+// ---- Stage 6: warping and blending parameters ------------------------------
+
+// Projection. For a camera that only rotates, H = T_A K R K^-1 T_B^-1, with
+// T_X moving the origin to image X's center and K = diag(f, f, 1). The focal
+// length f and rotation R are recovered from H in closed form (Shum &
+// Szeliski, 2000; as in OpenCV's focalsFromHomography). With a plausible f,
+// the panorama is cylindrical: canvas pixel (u, v) is the direction at angle
+// u / f around A's vertical axis and height v / f, so vertical lines stay
+// straight and B's far side is not stretched. Otherwise the panorama is
+// planar: A's frame extended to contain B mapped by H.
+//
+// f is plausible within [kMinFocalScale, kMaxFocalScale] times the image
+// width (horizontal field of view about 120 down to 11 degrees). Cylindrical
+// canvas bounds come from image borders sampled every kBorderSampleStep px,
+// since straight edges map to curves.
+inline constexpr auto kMinFocalScale = 0.3f;
+inline constexpr auto kMaxFocalScale = 5.0f;
+// The camera model must reproduce H: rebuilt as T_A K R K^-1 T_B^-1, it may
+// move none of B's corners further than this fraction of A's width from where
+// H puts them. Otherwise (e.g. the two shots used different zoom) the
+// panorama falls back to planar.
+inline constexpr auto kMaxCameraModelError = 0.05f;
+inline constexpr auto kBorderSampleStep = uint32_t{16};
+
+// Each canvas pixel is pulled back into A and B and sampled bilinearly. Where
+// both cover it, B's weight is smoothstep(dB / (dA + dB)), with dX the
+// distance (+1) from the sample to image X's own border: each image fades out
+// toward its edges, with zero slope at both ends of the overlap.
+//
+// A canvas larger than kMaxCanvasScale times A's area is treated as failed
+// (a wrong or extreme H).
+inline constexpr auto kMaxCanvasScale = 4.0f;
+
+// ---- Numerical tolerances (stages 5 and 6, single precision) ---------------
+
+// A projected point with w (or a ray with z) at or below this is behind the
+// camera, or at infinity.
+inline constexpr auto kMinDepth = 1e-6f;
+// Below this, a quantity that must be divided by (a mean distance, a column
+// norm, the homogeneous scale H[8]) means the input is degenerate.
+inline constexpr auto kSingularTolerance = 1e-6f;
+// Below this, a homography's determinant means it can't be inverted.
+inline constexpr auto kMinDeterminant = 1e-8f;
+// Below this, a denominator in the focal-length constraints gives no estimate.
+inline constexpr auto kMinFocalDenominator = 1e-12f;
+
 // ---- Shared containers ------------------------------------------------------
 
 // Fixed-capacity list. Large instances live on the heap behind a unique_ptr.
@@ -157,6 +217,25 @@ struct Match {
 
 // Sorted by a ascending; each a and each b appears at most once.
 using MatchList = BoundedList<Match, kMaxKeypoints>;
+
+// Row-major 3x3 projective transform mapping image B into image A's frame:
+// [xa, ya, w] = H [xb, yb, 1], then divide by w. Normalized to m[8] == 1.
+struct Homography {
+  float m[9];
+};
+
+struct RansacResult {
+  Homography h;     // refined on all inliers of the best hypothesis
+  uint32_t inliers; // matches within kInlierThreshold under h
+};
+
+// Shared intrinsics of both shots and their relative rotation. Rays are in
+// camera coordinates (x right, y down, z forward) relative to the image
+// center: d_A is proportional to R d_B.
+struct Camera {
+  float f;     // focal length in pixels
+  float r[9];  // row-major rotation, B's camera frame to A's
+};
 
 // images[0] is the left image (A), images[1] is the right image (B),
 // which gets warped onto A's frame.
