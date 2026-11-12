@@ -85,15 +85,6 @@ inline constexpr auto kHarrisKInv = int64_t{25};
 // (Harris, orientation circle, rotated BRIEF pattern) stays inside the image.
 inline constexpr auto kBorder = int32_t{32};
 
-// Non-maximum suppression keeps a corner only if it beats every other corner
-// within radius r (a (2r+1)^2 window), r = sqrt(width * height) /
-// kNmsSizePerRadius clamped to [1, kBorder]: 5 px at 1280x720, 7 at
-// 1920x1080, 15 at 3840x2160. A window wider than 3x3 thins dense clusters
-// (foliage, flowers) so the kMaxKeypoints slots spread over more of the image.
-// Evenly spread points over an area W x H sit about sqrt(W * H / K) apart, so
-// the radius follows the geometric mean of the sides, whatever the aspect.
-inline constexpr auto kNmsSizePerRadius = 192.0;
-
 // Capacity for corners surviving non-maximum suppression, and the number kept
 // after ranking by (score desc, y asc, x asc).
 inline constexpr auto kMaxCandidates = uint32_t{1} << 19;

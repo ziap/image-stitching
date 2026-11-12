@@ -171,30 +171,14 @@ auto harris_score(const GrayImage& img, int32_t x, int32_t y) -> int64_t {
   return kHarrisKInv * (a * b - c * c) - (a + b) * (a + b);
 }
 
-// Keeps a candidate only if its score beats every neighbor within radius r
-// (a (2r+1)^2 window). Ties are broken by raster order: strictly greater than
-// every neighbor before it, at least equal to every neighbor after it, so
-// exactly one of two equal neighbors survives. `center` points into a score
-// map whose rows are `width` long.
-auto is_local_max(const int64_t* center, uint32_t width, int32_t r) -> bool {
+// Keeps a candidate only if its score beats its 8 neighbors. Ties are broken
+// by raster order: strictly greater than the 4 neighbors before it, at least
+// equal to the 4 after it, so exactly one of two equal neighbors survives.
+// `center` points into a score map whose rows are `width` long.
+auto is_local_max(const int64_t* center, uint32_t width) -> bool {
   const auto s = center[0];
-  for (auto dy = -r; dy <= r; ++dy) {
-    for (auto dx = -r; dx <= r; ++dx) {
-      const auto neighbor = center[(int64_t)dy * width + dx];
-      const auto before = dy < 0 || (dy == 0 && dx < 0);
-      const auto after = dy > 0 || (dy == 0 && dx > 0);
-      if ((before && neighbor >= s) || (after && neighbor > s)) return false;
-    }
-  }
-  return true;
-}
-
-// Suppression radius for this image size (see kNmsSizePerRadius). At most
-// kBorder, so the window never leaves the image. std::sqrt is correctly
-// rounded, so every version computes the same radius.
-auto nms_radius(const GrayImage& img) -> int32_t {
-  const auto size = std::sqrt((double)img.width * img.height);
-  return std::clamp((int32_t)(size / kNmsSizePerRadius), int32_t{1}, kBorder);
+  return s > center[-(int64_t)width - 1] && s > center[-(int64_t)width] && s > center[-(int64_t)width + 1] &&
+         s > center[-1] && s >= center[1] && s >= center[width - 1] && s >= center[width] && s >= center[width + 1];
 }
 
 // FAST + Harris into a dense map: the Harris score of each FAST corner,
@@ -214,12 +198,11 @@ auto score_map(const GrayImage& img) -> std::unique_ptr<int64_t[]> {
 // negative, so it is skipped too.
 auto local_maxima(const int64_t* scores, const GrayImage& img) -> std::unique_ptr<CandidateList> {
   const auto w = (int32_t)img.width, h = (int32_t)img.height;
-  const auto r = nms_radius(img);
   auto candidates = make_list<CandidateList>();
   for (auto y = kBorder; y < h - kBorder; ++y) {
     for (auto x = kBorder; x < w - kBorder; ++x) {
       const auto* center = &scores[(uint64_t)y * img.width + x];
-      if (*center > 0 && is_local_max(center, img.width, r)) candidates->push(Keypoint{.x = x, .y = y, .score = *center});
+      if (*center > 0 && is_local_max(center, img.width)) candidates->push(Keypoint{.x = x, .y = y, .score = *center});
     }
   }
   return candidates;

@@ -43,10 +43,10 @@ All arithmetic is integer, so GPU versions can match V0 byte for byte.
 
 1. **FAST-9:** a pixel is a candidate if 9 contiguous pixels on the radius-3 circle around it are all brighter or all darker than it by more than 12. Checking the 4 compass points first rejects most pixels early.
 2. **Harris score:** Sobel gradients summed over a 7×7 window; k = 1/25 exactly, so the score is the integer `25·(A·B − C²) − (A + B)²`. Only positive scores (corners, not edges) are kept.
-3. **Non-maximum suppression:** keep a candidate only if it beats every other candidate within a radius that grows with image size, √(width × height) / 192: 5 px at 1280×720, 7 at 1920×1080, 15 at 3840×2160. A window wider than 3×3 thins dense clusters such as foliage, so the keypoints spread over more of the image. Ties are broken by raster order.
+3. **Non-maximum suppression:** keep a candidate only if it beats its 8 neighbors. Ties are broken by raster order.
 4. **Top-K:** the 2000 best, ordered by (score desc, y, x), so every version gets the same list.
 
-Keypoints stay at least 32 px from the image border. This pair yields 683 and 901 keypoints: fewer than 2000 survive suppression.
+Keypoints stay at least 32 px from the image border. This pair yields 1501 and 1776 keypoints.
 
 ![Keypoints](test-images/demo-stages/02_keypoints.jpg)
 
@@ -73,7 +73,7 @@ green sets the bit (`I(p) < I(q)`), red clears it.*
   - best ≤ 64 bits;
   - cross-check: B's nearest neighbor is the same point in A.
 
-200 matches here.
+396 matches here.
 
 ![Matches](test-images/demo-stages/04_matches.jpg)
 
@@ -83,7 +83,7 @@ green sets the bit (`I(p) < I(q)`), red clears it.*
 - **Fit:** DLT with h₃₃ = 1 in Hartley-normalized coordinates, solved by Householder QR in single precision. The same solver handles both the exact 4-point case and the least-squares refit.
 - **Scoring:** a match is an inlier within 3 px. The hypothesis with the most inliers wins (the earliest on a tie). It's then refit on all its inliers. Fewer than 12 inliers means no panorama.
 
-180 of the 200 matches are inliers (green); the outliers are red.
+356 of the 396 matches are inliers (green); the outliers are red.
 
 ![RANSAC inliers and outliers](test-images/demo-stages/05_ransac.jpg)
 
@@ -109,7 +109,7 @@ the origin to the image center:
 3. **Model check:** the camera model must reproduce H. For each of B's corners, the ray H implies and the ray the camera implies (R times B's own ray) may differ by at most 5% of the image width, measured as f times the angle between them. An angle doesn't grow with perspective the way a distance in A's image plane does, so large rotations aren't penalized. Otherwise, for example when the two shots used different zoom, the panorama falls back to planar.
 4. **Mapping:** canvas pixel `(u, v)` is the ray `d = (sin(u/f), v/f, cos(u/f))` in A's camera frame. It lands in A at `f·(dₓ, d_y)/d_z + c_A`, and in B at the same projection of `Rᵀ·d`, plus `c_B`.
 
-For this pair, f = 1294 px (a 52.6° horizontal field of view), and the model
+For this pair, f = 1290 px (a 52.8° horizontal field of view), and the model
 check passes.
 
 The same images with a 64 px grid drawn on them (yellow on A, cyan on B), warped both ways:
@@ -121,8 +121,8 @@ The same images with a 64 px grid drawn on them (yellow on A, cyan on B), warped
 *Cylindrical: vertical lines stay vertical, horizontal lines bend gently, and
 B keeps its scale.*
 
-On this pair, black padding drops from 17.6% of the canvas (planar) to 5.1%
-(cylindrical). OpenCV's spherical stitcher leaves 5.3%.
+On this pair, black padding drops from 17.7% of the canvas (planar) to 5.3%
+(cylindrical). OpenCV's spherical stitcher also leaves 5.3%.
 
 #### Sampling and blending
 
@@ -137,7 +137,7 @@ On this pair, black padding drops from 17.6% of the canvas (planar) to 5.1%
 *Final panorama (cylindrical), 1665×738.*
 
 ![Planar panorama](test-images/demo-stages/07_panorama_planar.jpg)
-*The same pair with the planar fallback, for comparison, 2045×946.*
+*The same pair with the planar fallback, for comparison, 2047×947.*
 
 ## Building
 
@@ -169,7 +169,7 @@ CXX=clang++ ./build.sh  # or clang++
 
 ```sh
 $ ./build/stitch test-images/small/img5.jpg test-images/small/img6.jpg pano.jpg --version 0
-version 0: 1280x720 + 1280x720 -> 1665x738, avg 66.666 ms, min 65.256 ms over 5 runs
+version 0: 1280x720 + 1280x720 -> 1665x738, avg 83.006 ms, min 81.449 ms over 5 runs
 ```
 
 To regenerate this README's illustrations:
@@ -202,9 +202,9 @@ The indoor pair, end to end. Single thread, AMD Ryzen 5 5600G, clang 21,
 
 | Input | Panorama | V0 time |
 |---|---|---|
-| 1280×720 | 1665×738 | 67 ms |
-| 1920×1080 | 2501×1106 | 150 ms |
-| 3840×2160 | 4999×2188 | 590 ms |
+| 1280×720 | 1665×738 | 83 ms |
+| 1920×1080 | 2498×1107 | 164 ms |
+| 3840×2160 | 4983×2210 | 588 ms |
 
 Per-stage timings and the CUDA versions are next.
 
