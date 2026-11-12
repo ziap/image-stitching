@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <limits>
 
@@ -246,6 +247,56 @@ auto describe(const GrayImage& img, const KeypointList& keypoints) -> std::uniqu
   return out;
 }
 
+// ---- Stage 4: matching ------------------------------------------------------
+
+struct Nearest {
+  uint32_t index;   // nearest descriptor, lowest index on ties
+  uint32_t best;    // its Hamming distance
+  uint32_t second;  // second smallest distance (equals best on a tie)
+};
+
+using NearestList = BoundedList<Nearest, kMaxKeypoints>;
+
+auto hamming(const Descriptor& p, const Descriptor& q) -> uint32_t {
+  auto distance = uint32_t{0};
+  for (auto w = int32_t{0}; w < kDescriptorWords; ++w) distance += std::popcount(p.bits[w] ^ q.bits[w]);
+  return distance;
+}
+
+// For every descriptor in `from`, its nearest and second-nearest in `to`.
+auto nearest_neighbors(const DescriptorList& from, const DescriptorList& to) -> std::unique_ptr<NearestList> {
+  constexpr auto kNone = std::numeric_limits<uint32_t>::max();
+  auto out = make_list<NearestList>();
+  for (auto i = uint32_t{0}; i < from.len; ++i) {
+    auto n = Nearest{.index = kNone, .best = kNone, .second = kNone};
+    for (auto j = uint32_t{0}; j < to.len; ++j) {
+      const auto d = hamming(from.data[i], to.data[j]);
+      if (d < n.best) {
+        n = Nearest{.index = j, .best = d, .second = n.best};
+      } else if (d < n.second) {
+        n.second = d;
+      }
+    }
+    out->push(n);
+  }
+  return out;
+}
+
+auto match(const DescriptorList& a, const DescriptorList& b) -> std::unique_ptr<MatchList> {
+  const auto forward = nearest_neighbors(a, b);
+  const auto backward = nearest_neighbors(b, a);
+  auto out = make_list<MatchList>();
+  for (auto i = uint32_t{0}; i < forward->len; ++i) {
+    const auto& n = forward->data[i];
+    // With fewer than two candidates, second stays kNone and the ratio test
+    // passes; kMaxMatchDistance and the cross-check still apply.
+    const auto unambiguous = (uint64_t)n.best * kRatioDen < (uint64_t)n.second * kRatioNum;
+    if (n.best <= kMaxMatchDistance && unambiguous && backward->data[n.index].index == i)
+      out->push(Match{.a = i, .b = n.index, .distance = n.best});
+  }
+  return out;
+}
+
 // Placeholder output until stage 6 exists: A and B side by side, top-aligned,
 // with black padding if the heights differ.
 auto side_by_side(const ImageView& a, const ImageView& b) -> OwnedImage {
@@ -272,11 +323,12 @@ auto side_by_side(const ImageView& a, const ImageView& b) -> OwnedImage {
 auto stitch_v0(ImageView images[2]) -> OwnedImage {
   const auto pre = std::array{preprocess(images[0]), preprocess(images[1])};
   const auto keypoints = std::array{detect(pre[0].gray), detect(pre[1].gray)};
-  [[maybe_unused]] const auto descriptors = std::array{
+  const auto descriptors = std::array{
       describe(pre[0].blurred, *keypoints[0]),
       describe(pre[1].blurred, *keypoints[1]),
   };
+  [[maybe_unused]] const auto matches = match(*descriptors[0], *descriptors[1]);
 
-  // TODO: stages 4-6.
+  // TODO: stages 5-6.
   return side_by_side(images[0], images[1]);
 }

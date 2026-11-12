@@ -98,6 +98,18 @@ inline constexpr uint64_t kBriefSeed[4] = {
 
 static_assert(kPatchRadius + 1 < kBorder, "rotated pattern must stay inside the image");
 
+// ---- Stage 4: matching parameters -------------------------------------------
+
+// Brute-force nearest neighbor by Hamming distance, A -> B and B -> A. Ties go
+// to the lowest index. A pair (a, b) is a match when:
+//   - lowe's ratio test: best < (kRatioNum / kRatioDen) * second best,
+//     checked as best * kRatioDen < second * kRatioNum (0.8, in integers);
+//   - best <= kMaxMatchDistance (of kDescriptorBits);
+//   - cross-check: b's nearest neighbor in A is a.
+inline constexpr auto kRatioNum = uint32_t{4};
+inline constexpr auto kRatioDen = uint32_t{5};
+inline constexpr auto kMaxMatchDistance = uint32_t{64};
+
 // ---- Shared containers ------------------------------------------------------
 
 // Fixed-capacity list. Large instances live on the heap behind a unique_ptr.
@@ -136,6 +148,15 @@ struct Descriptor {
 
 // descriptors->data[i] describes keypoints->data[i].
 using DescriptorList = BoundedList<Descriptor, kMaxKeypoints>;
+
+struct Match {
+  uint32_t a;         // index into image A's keypoints/descriptors
+  uint32_t b;         // index into image B's keypoints/descriptors
+  uint32_t distance;  // Hamming distance between the two descriptors
+};
+
+// Sorted by a ascending; each a and each b appears at most once.
+using MatchList = BoundedList<Match, kMaxKeypoints>;
 
 // images[0] is the left image (A), images[1] is the right image (B),
 // which gets warped onto A's frame.
