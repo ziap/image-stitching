@@ -19,3 +19,6 @@ $CXX $CXXFLAGS $INCLUDES -o build/stitch $SRCS
 
 # README illustrations: build/render_stages <image_a> <image_b> <output_dir>
 $CXX $CXXFLAGS $INCLUDES -o build/render_stages tools/render_stages.cpp
+
+# Per-stage V0 timing: build/profile_v0 <image_a> <image_b> [--runs N] [--plan 1,2,3,4,5,6b]
+$CXX $CXXFLAGS $INCLUDES -o build/profile_v0 tools/profile_v0.cpp

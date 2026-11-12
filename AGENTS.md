@@ -25,6 +25,7 @@ CUDA panorama stitcher (course project, see `requirements.pdf`). Build with `./b
 - `generated/brief_pattern.h` (gitignored) is written on every build by `tools/gen_brief_pattern.cpp`, which `build.sh` compiles and runs. Its output depends only on `kBriefSeed` in `common.h`; never edit it by hand.
 - `src/rng.h` (`Generator`) is the one seeded RNG for the app and tools. Anything random (pattern, RANSAC sampling) draws from it with a seed in `common.h`, never from `rand()` or `<random>`.
 - `tools/render_stages.cpp` includes `src/v0.cpp` to render README.md's per-stage illustrations into `test-images/demo-stages/`. When a V0 stage changes, rebuild and re-run it so the README stays truthful.
+- `tools/profile_v0.cpp` also includes `src/v0.cpp` and repeats `stitch_v0`'s stage sequence with a timer per stage. When `stitch_v0` changes, update it to match; its end-to-end check shows any drift.
 - Keep `.clangd` flags in sync with `build.sh`.
 
 ## Algorithm rules

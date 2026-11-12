@@ -178,6 +178,23 @@ To regenerate this README's illustrations:
 ./build/render_stages test-images/small/img5.jpg test-images/small/img6.jpg test-images/demo-stages
 ```
 
+## Profiling V0
+
+```sh
+./build/profile_v0 <image_a> <image_b> [--runs N] [--plan 1,2,3,4,5,6b]
+```
+
+It runs `stitch_v0`'s stages one by one: one untimed warm-up, then the average and minimum time per stage over `--runs` runs (default 5), timed with `std::chrono::high_resolution_clock`. Image loading is excluded. It prints a Markdown table, ready to paste, plus `stitch_v0`'s own end-to-end time as a check that the stages cover everything.
+
+- **Stage 6 is split:** 6a is the host-side setup (camera estimate, canvas bounds, sin/cos tables) and 6b the per-pixel warp and blend.
+- **Amdahl estimate:** `--plan` lists the stages you intend to accelerate (default: all but 6a). Their share p of V0's time gives the bound 1 / (1 − p) on end-to-end speedup.
+
+Run it once per resolution:
+
+```sh
+for sz in small medium large; do ./build/profile_v0 test-images/$sz/img5.jpg test-images/$sz/img6.jpg; done
+```
+
 ## Results so far (V0)
 
 The indoor pair, end to end. Single thread, AMD Ryzen 5 5600G, clang 21,
