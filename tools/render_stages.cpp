@@ -243,16 +243,18 @@ auto figure_ransac(const Figures& f, const CorrespondenceList& cs, const Homogra
   f.save("05_ransac.jpg", img);
 }
 
-// Stage 6: planar and cylindrical mappings of the pair with a grid drawn on
-// it, the cylindrical coverage and blend weights, and both panoramas.
-auto figure_projections(const Figures& f, const PlanarMapping& planar, const CylindricalMapping& cylindrical) -> void {
+// Stage 6: the pair with a grid drawn on it, mapped cylindrically and (when
+// the planar canvas fits) planarly; the cylindrical coverage and blend
+// weights; and the panoramas.
+auto figure_projections(const Figures& f, const std::optional<PlanarMapping>& planar,
+                        const CylindricalMapping& cylindrical) -> void {
   auto grid_a = copy_of(f.a), grid_b = copy_of(f.b);
   grid(grid_a, 64, kYellow);
   grid(grid_b, 64, kCyan);
-  f.save("06_grid_planar.jpg", warp_blend(view(grid_a), view(grid_b), planar));
+  if (planar) f.save("06_grid_planar.jpg", warp_blend(view(grid_a), view(grid_b), *planar));
   f.save("06_grid_cylindrical.jpg", warp_blend(view(grid_a), view(grid_b), cylindrical));
   f.save("06_weights_cylindrical.jpg", coverage(f.a, f.b, cylindrical));
-  f.save("07_panorama_planar.jpg", warp_blend(f.a, f.b, planar));
+  if (planar) f.save("07_panorama_planar.jpg", warp_blend(f.a, f.b, *planar));
   f.save("07_panorama.jpg", warp_blend(f.a, f.b, cylindrical));
 }
 
@@ -292,11 +294,12 @@ auto main(int argc, char** argv) -> int {
   const auto planar = planar_mapping(a, b, ransac_result->h);
   const auto camera = camera_from_homography(ransac_result->h, a, b);
   const auto cylindrical = camera ? cylindrical_mapping(a, b, *camera) : std::nullopt;
-  if (!planar || !cylindrical) {
-    println(stderr, "this pair has no planar or no cylindrical mapping; pick a pair taken at one zoom");
+  if (!cylindrical) {
+    println(stderr, "no camera model reproduces this pair's homography (e.g. different zoom); no cylindrical figures");
     return 1;
   }
-  figure_projections(figures, *planar, *cylindrical);
+  if (!planar) println(stderr, "the planar canvas would exceed {}x the image area; skipping the planar figures", kMaxCanvasScale);
+  figure_projections(figures, planar, *cylindrical);
 
   println(stdout, "keypoints {} / {}, matches {}, inliers {}, f {:.1f} px", keypoints[0]->len, keypoints[1]->len,
           matches->len, ransac_result->inliers, camera->f);
