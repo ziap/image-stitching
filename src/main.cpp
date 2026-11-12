@@ -1,5 +1,5 @@
 #define STB_IMAGE_IMPLEMENTATION
-#include <stb_image.h>
+#include "image_io.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
@@ -27,16 +27,6 @@ static constexpr auto kVersionCount = (int32_t)std::size(kVersions);
           "--version <0..{}> [--runs N]",
           prog, kVersionCount - 1);
   std::exit(1);
-}
-
-static auto load(const char* path) -> ImageView {
-  auto w = int{0}, h = int{0}, n = int{0};  // int: required by stbi_load
-  auto* data = stbi_load(path, &w, &h, &n, kChannels);
-  if (!data) {
-    println(stderr, "failed to load {}: {}", path, stbi_failure_reason());
-    std::exit(1);
-  }
-  return ImageView{.width = (uint32_t)w, .height = (uint32_t)h, .buffer = data};
 }
 
 static auto save(const char* path, const OwnedImage& img) -> bool {
@@ -71,7 +61,7 @@ auto main(int argc, char** argv) -> int {
   }
   if (npos != (int32_t)positional.size() || version < 0 || version >= kVersionCount || runs < 1) usage(argv[0]);
 
-  auto images = std::array{load(positional[0]), load(positional[1])};
+  auto images = std::array{load_image(positional[0]), load_image(positional[1])};
   const auto stitch = kVersions[version];
 
   // Warm-up run, excluded from timing.

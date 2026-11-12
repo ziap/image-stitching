@@ -3,7 +3,7 @@
 //   build/render_stages <image_a> <image_b> <output_dir>
 
 #define STB_IMAGE_IMPLEMENTATION
-#include <stb_image.h>
+#include "image_io.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
@@ -150,16 +150,6 @@ auto save(const std::string& dir, const char* name, const OwnedImage& img) -> vo
   println(stdout, "wrote {} ({}x{})", path, img.width, img.height);
 }
 
-auto load(const char* path) -> ImageView {
-  auto w = int{0}, h = int{0}, n = int{0};
-  auto* data = stbi_load(path, &w, &h, &n, kChannels);
-  if (!data) {
-    println(stderr, "failed to load {}", path);
-    std::exit(1);
-  }
-  return ImageView{.width = (uint32_t)w, .height = (uint32_t)h, .buffer = data};
-}
-
 }  // namespace
 
 auto main(int argc, char** argv) -> int {
@@ -168,7 +158,7 @@ auto main(int argc, char** argv) -> int {
     return 1;
   }
   const auto dir = std::string{argv[3]};
-  const auto a = load(argv[1]), b = load(argv[2]);
+  const auto a = load_image(argv[1]), b = load_image(argv[2]);
   constexpr auto kGreen = Rgb{60, 230, 60}, kRed = Rgb{240, 50, 50}, kYellow = Rgb{255, 220, 0}, kCyan = Rgb{0, 220, 255};
 
   save(dir, "00_input.jpg", side_by_side(a, b));
