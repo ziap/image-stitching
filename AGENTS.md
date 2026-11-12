@@ -12,6 +12,8 @@ CUDA panorama stitcher (course project, see `requirements.pdf`). Build with `./b
 - Owning buffers are `std::unique_ptr<T[]>`; allocate with `std::make_unique_for_overwrite` when every element is written next, `std::make_unique` when zeroing is needed.
 - Use explicitly sized integers (`uint8_t`, `uint32_t`, `uint64_t`, `int32_t`, ...) instead of `size_t`, `unsigned`, `int`, `long`, except where an external signature requires them (`main`, stb).
 - Compute buffer offsets in `uint64_t` to avoid 32-bit overflow on 4K images.
+- Cast primitives C-style, `(T)x`, not `T(x)` or `T{x}`. Typed literals stay `T{0}`.
+- Cast only when an implicit conversion isn't enough: to set an `auto` variable's type, to widen before arithmetic that could overflow, in braced initializers (narrowing is an error), or to avoid a warning such as signed/unsigned comparison.
 - Internal helpers go in an anonymous namespace; headers expose only the public entry point.
 - Code must compile without warnings under `build.sh` flags with both `clang++` and `g++`.
 

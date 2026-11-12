@@ -30,7 +30,7 @@ static auto println(std::FILE* out, std::format_string<Args...> fmt, Args&&... a
 static constexpr StitchFn kVersions[] = {
     stitch_v0,
 };
-static constexpr auto kVersionCount = int32_t(std::size(kVersions));
+static constexpr auto kVersionCount = (int32_t)std::size(kVersions);
 
 [[noreturn]] static auto usage(std::string_view prog) -> void {
   println(stderr,
@@ -42,18 +42,18 @@ static constexpr auto kVersionCount = int32_t(std::size(kVersions));
 
 static auto load(const char* path) -> ImageView {
   auto w = int{0}, h = int{0}, n = int{0};  // int: required by stbi_load
-  auto* data = stbi_load(path, &w, &h, &n, int(kChannels));
+  auto* data = stbi_load(path, &w, &h, &n, kChannels);
   if (!data) {
     println(stderr, "failed to load {}: {}", path, stbi_failure_reason());
     std::exit(1);
   }
-  return ImageView{.width = uint32_t(w), .height = uint32_t(h), .buffer = data};
+  return ImageView{.width = (uint32_t)w, .height = (uint32_t)h, .buffer = data};
 }
 
 static auto save(const char* path, const OwnedImage& img) -> bool {
   const auto p = std::string_view{path};
   // int: required by stbi_write_*
-  const auto w = int(img.width), h = int(img.height), c = int(kChannels);
+  const auto w = (int)img.width, h = (int)img.height, c = (int)kChannels;
   const auto* data = img.buffer.get();
   if (p.ends_with(".png")) return stbi_write_png(path, w, h, c, data, w * c);
   if (p.ends_with(".jpg") || p.ends_with(".jpeg")) return stbi_write_jpg(path, w, h, c, data, 95);
@@ -74,13 +74,13 @@ auto main(int argc, char** argv) -> int {
       version = std::atoi(argv[++i]);
     } else if (arg == "--runs" && i + 1 < argc) {
       runs = std::atoi(argv[++i]);
-    } else if (!arg.starts_with('-') && npos < int32_t(positional.size())) {
+    } else if (!arg.starts_with('-') && npos < (int32_t)positional.size()) {
       positional[npos++] = argv[i];
     } else {
       usage(argv[0]);
     }
   }
-  if (npos != int32_t(positional.size()) || version < 0 || version >= kVersionCount || runs < 1) usage(argv[0]);
+  if (npos != (int32_t)positional.size() || version < 0 || version >= kVersionCount || runs < 1) usage(argv[0]);
 
   auto images = std::array{load(positional[0]), load(positional[1])};
   const auto stitch = kVersions[version];

@@ -15,7 +15,7 @@ auto make_gray(uint32_t width, uint32_t height) -> GrayImage {
   return GrayImage{
       .width = width,
       .height = height,
-      .buffer = std::make_unique_for_overwrite<uint8_t[]>(uint64_t{width} * height),
+      .buffer = std::make_unique_for_overwrite<uint8_t[]>((uint64_t)width * height),
   };
 }
 
@@ -23,24 +23,24 @@ auto make_gray(uint32_t width, uint32_t height) -> GrayImage {
 
 auto to_gray(const ImageView& src) -> GrayImage {
   auto dst = make_gray(src.width, src.height);
-  const auto n = uint64_t{src.width} * src.height;
+  const auto n = (uint64_t)src.width * src.height;
   for (auto i = uint64_t{0}; i < n; ++i) {
     const auto* px = &src.buffer[i * kChannels];
     const auto y = kGrayR * px[0] + kGrayG * px[1] + kGrayB * px[2];
-    dst.buffer[i] = uint8_t((y + (uint32_t{1} << (kGrayShift - 1))) >> kGrayShift);
+    dst.buffer[i] = (y + (uint32_t{1} << (kGrayShift - 1))) >> kGrayShift;
   }
   return dst;
 }
 
 auto round_blur(uint32_t sum) -> uint8_t {
-  return uint8_t((sum + (uint32_t{1} << (kBlurShift - 1))) >> kBlurShift);
+  return (sum + (uint32_t{1} << (kBlurShift - 1))) >> kBlurShift;
 }
 
 auto blur_horizontal(const GrayImage& src, GrayImage& dst) -> void {
-  const auto w = int32_t(src.width), h = int32_t(src.height);
+  const auto w = (int32_t)src.width, h = (int32_t)src.height;
   for (auto y = int32_t{0}; y < h; ++y) {
-    const auto* in = &src.buffer[uint64_t(y) * src.width];
-    auto* out = &dst.buffer[uint64_t(y) * dst.width];
+    const auto* in = &src.buffer[(uint64_t)y * src.width];
+    auto* out = &dst.buffer[(uint64_t)y * dst.width];
     for (auto x = int32_t{0}; x < w; ++x) {
       auto sum = uint32_t{0};
       for (auto k = -kBlurRadius; k <= kBlurRadius; ++k)
@@ -51,14 +51,14 @@ auto blur_horizontal(const GrayImage& src, GrayImage& dst) -> void {
 }
 
 auto blur_vertical(const GrayImage& src, GrayImage& dst) -> void {
-  const auto w = int32_t(src.width), h = int32_t(src.height);
+  const auto w = (int32_t)src.width, h = (int32_t)src.height;
   for (auto y = int32_t{0}; y < h; ++y) {
-    auto* out = &dst.buffer[uint64_t(y) * dst.width];
+    auto* out = &dst.buffer[(uint64_t)y * dst.width];
     for (auto x = int32_t{0}; x < w; ++x) {
       auto sum = uint32_t{0};
       for (auto k = -kBlurRadius; k <= kBlurRadius; ++k) {
-        const auto row = uint64_t(std::clamp(y + k, int32_t{0}, h - 1));
-        sum += kBlurKernel[k + kBlurRadius] * src.buffer[row * src.width + uint64_t(x)];
+        const auto row = (uint64_t)std::clamp(y + k, int32_t{0}, h - 1);
+        sum += kBlurKernel[k + kBlurRadius] * src.buffer[row * src.width + x];
       }
       out[x] = round_blur(sum);
     }
@@ -81,15 +81,15 @@ auto preprocess(const ImageView& src) -> Preprocessed {
 auto side_by_side(const ImageView& a, const ImageView& b) -> OwnedImage {
   const auto width = a.width + b.width;
   const auto height = std::max(a.height, b.height);
-  const auto out_stride = uint64_t{width} * kChannels;
+  const auto out_stride = (uint64_t)width * kChannels;
   auto out = OwnedImage{
       .width = width,
       .height = height,
       .buffer = std::make_unique<uint8_t[]>(out_stride * height),  // zeroed
   };
 
-  const auto a_stride = uint64_t{a.width} * kChannels;
-  const auto b_stride = uint64_t{b.width} * kChannels;
+  const auto a_stride = (uint64_t)a.width * kChannels;
+  const auto b_stride = (uint64_t)b.width * kChannels;
   for (auto y = uint64_t{0}; y < a.height; ++y)
     std::memcpy(&out.buffer[y * out_stride], &a.buffer[y * a_stride], a_stride);
   for (auto y = uint64_t{0}; y < b.height; ++y)
