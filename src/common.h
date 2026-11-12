@@ -1,3 +1,23 @@
+// Panorama stitcher, CSC14120 Parallel Programming final project.
+// Shared types and every algorithm parameter of the pipeline.
+//
+// Authors: Bui Huy Giap, Tran Ly Nhat Hao
+// Sources and references:
+//   - ITU-R BT.601 luma weights. (grayscale)
+//   - E. Rosten, T. Drummond. Machine learning for high-speed corner detection. ECCV 2006. (FAST)
+//   - C. Harris, M. Stephens. A combined corner and edge detector. Alvey Vision Conference 1988.
+//   - M. Calonder, V. Lepetit, C. Strecha, P. Fua. BRIEF: Binary Robust Independent Elementary
+//     Features. ECCV 2010.
+//   - E. Rublee, V. Rabaud, K. Konolige, G. Bradski. ORB: An efficient alternative to SIFT or SURF.
+//     ICCV 2011.
+//   - D. Lowe. Distinctive image features from scale-invariant keypoints. IJCV 2004. (ratio test)
+//   - M. Fischler, R. Bolles. Random sample consensus. CACM 1981.
+//   - H.-Y. Shum, R. Szeliski. Construction of panoramic image mosaics with global and local
+//     alignment. IJCV 2000; OpenCV cv::detail::focalsFromHomography. (focal length from a
+//     homography)
+//   - R. Szeliski. Computer Vision: Algorithms and Applications, 2nd ed., 2022. (cylindrical
+//     warping, inverse mapping, feathering)
+
 #pragma once
 
 #include <cstdint>

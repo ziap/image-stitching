@@ -1,3 +1,11 @@
+// Panorama stitcher, CSC14120 Parallel Programming final project.
+// Seeded pseudo-random generator shared by the app and the tools.
+//
+// Authors: Bui Huy Giap
+// Sources and references:
+//   - G. Marsaglia. Random number generators. JMASM 2003. (multiply-with-carry)
+//   - S. Vigna, MWC generators, https://prng.di.unimi.it (lag-3 multiply-with-carry layout)
+
 #pragma once
 
 #include <cstdint>

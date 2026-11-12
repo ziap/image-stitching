@@ -1,3 +1,12 @@
+// Panorama stitcher, CSC14120 Parallel Programming final project.
+// Per-stage V0 profiler.
+//
+// Authors: Bui Huy Giap
+// Sources and references:
+//   - G. Amdahl. Validity of the single processor approach to achieving large scale computing
+//     capabilities. AFIPS 1967.
+//   - CSC14120 final project brief (requirements.pdf): command line, timing rules.
+
 // Per-stage timing of V0 on one image pair, with an Amdahl estimate.
 //   build/profile_v0 <image_a> <image_b> [--runs N] [--plan 1,2,3,4,5,6b]
 //

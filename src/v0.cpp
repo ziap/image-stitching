@@ -1,3 +1,28 @@
+// Panorama stitcher, CSC14120 Parallel Programming final project.
+// V0: the sequential reference implementation of all six stages.
+//
+// Authors: Bui Huy Giap, Tran Ly Nhat Hao
+// Sources and references:
+//   - ITU-R BT.601 luma weights. (grayscale)
+//   - E. Rosten, T. Drummond. Machine learning for high-speed corner detection. ECCV 2006. (FAST)
+//   - C. Harris, M. Stephens. A combined corner and edge detector. Alvey Vision Conference 1988.
+//   - M. Calonder, V. Lepetit, C. Strecha, P. Fua. BRIEF: Binary Robust Independent Elementary
+//     Features. ECCV 2010.
+//   - E. Rublee, V. Rabaud, K. Konolige, G. Bradski. ORB: An efficient alternative to SIFT or SURF.
+//     ICCV 2011.
+//   - D. Lowe. Distinctive image features from scale-invariant keypoints. IJCV 2004. (ratio test)
+//   - M. Fischler, R. Bolles. Random sample consensus. CACM 1981.
+//   - R. Hartley. In defense of the eight-point algorithm. PAMI 1997. (coordinate normalization)
+//   - G. Golub, C. Van Loan. Matrix Computations, 4th ed., sec. 5.3 (Householder QR); same scheme
+//     as mpmath's linalg.householder.
+//   - D. Lemire. Fast random integer generation in an interval. ACM TOMACS 2019. (multiply-shift
+//     range reduction)
+//   - H.-Y. Shum, R. Szeliski. Construction of panoramic image mosaics with global and local
+//     alignment. IJCV 2000; OpenCV cv::detail::focalsFromHomography. (focal length from a
+//     homography)
+//   - R. Szeliski. Computer Vision: Algorithms and Applications, 2nd ed., 2022. (cylindrical
+//     warping, inverse mapping, feathering)
+
 #include "v0.h"
 
 #include <algorithm>

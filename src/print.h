@@ -1,3 +1,10 @@
+// Panorama stitcher, CSC14120 Parallel Programming final project.
+// println helper (stand-in for C++23 std::println).
+//
+// Authors: Bui Huy Giap
+// Sources and references:
+//   - None beyond the C++ standard library.
+
 #pragma once
 
 #include <cstdio>

@@ -1,3 +1,14 @@
+// Panorama stitcher, CSC14120 Parallel Programming final project.
+// BRIEF sampling pattern generator.
+//
+// Authors: Tran Ly Nhat Hao
+// Sources and references:
+//   - M. Calonder, V. Lepetit, C. Strecha, P. Fua. BRIEF: Binary Robust Independent Elementary
+//     Features. ECCV 2010. (G II sampling)
+//   - E. Rublee, V. Rabaud, K. Konolige, G. Bradski. ORB: An efficient alternative to SIFT or SURF.
+//     ICCV 2011. (rotated pattern)
+//   - G. Box, M. Muller. A note on the generation of random normal deviates. Ann. Math. Stat. 1958.
+
 // Generates generated/brief_pattern.h, the rotated BRIEF sampling pattern for
 // ORB. build.sh builds and runs this before compiling the app:
 //   build/gen_brief_pattern generated/brief_pattern.h

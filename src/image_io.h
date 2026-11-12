@@ -1,3 +1,10 @@
+// Panorama stitcher, CSC14120 Parallel Programming final project.
+// Image loading shared by the programs.
+//
+// Authors: Bui Huy Giap
+// Sources and references:
+//   - S. Barrett. stb_image / stb_image_write, https://github.com/nothings/stb (public domain).
+
 #pragma once
 
 // Image loading shared by the programs. stb_image's implementation is compiled

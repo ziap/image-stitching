@@ -1,5 +1,12 @@
 #!/bin/sh -xe
 
+# Panorama stitcher, CSC14120 Parallel Programming final project.
+# Build script.
+#
+# Authors: Bui Huy Giap
+# Sources and references:
+#   - None.
+
 CXX="${CXX:-clang++}"
 
 CXXFLAGS="-std=c++20 -O3 -Wall -Wextra -pedantic -Wvla -Wdouble-promotion"

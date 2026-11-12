@@ -1,3 +1,11 @@
+// Panorama stitcher, CSC14120 Parallel Programming final project.
+// Command line, image I/O, version dispatch and end-to-end timing.
+//
+// Authors: Bui Huy Giap
+// Sources and references:
+//   - S. Barrett. stb_image / stb_image_write, https://github.com/nothings/stb (public domain).
+//   - CSC14120 final project brief (requirements.pdf): command line, timing rules.
+
 #define STB_IMAGE_IMPLEMENTATION
 #include "image_io.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
