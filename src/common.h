@@ -38,6 +38,69 @@ static_assert([] {
   return sum == uint32_t{1} << kBlurShift;
 }());
 
+// ---- Stage 2: keypoint detection parameters --------------------------------
+
+// FAST-9: a pixel is a corner candidate if at least kFastArc contiguous pixels
+// on the radius-3 circle are all brighter than center + kFastThreshold, or all
+// darker than center - kFastThreshold.
+inline constexpr auto kFastThreshold = int32_t{12};
+inline constexpr auto kFastArc = int32_t{9};
+// Circle offsets {dx, dy}, clockwise from the top. Indices 0, 4, 8, 12 are the
+// compass points used for early rejection.
+inline constexpr int32_t kFastCircle[16][2] = {
+    {0, -3}, {1, -3}, {2, -2}, {3, -1}, {3, 0}, {3, 1}, {2, 2}, {1, 3},
+    {0, 3}, {-1, 3}, {-2, 2}, {-3, 1}, {-3, 0}, {-3, -1}, {-2, -2}, {-1, -3},
+};
+
+// Harris score on Sobel gradients summed over a (2r+1)^2 window, with
+// k = 1/kHarrisKInv = 0.04. Ranked by the integer
+//   kHarrisKInv * (A*B - C^2) - (A + B)^2,
+// which orders corners exactly like det - k * trace^2. Only positive scores
+// (corners, not edges or flat regions) become keypoints.
+inline constexpr auto kHarrisRadius = int32_t{3};
+inline constexpr auto kHarrisKInv = int64_t{25};
+
+// No keypoint closer than this to the image edge, so every later window
+// (Harris, orientation circle, rotated BRIEF pattern) stays inside the image.
+inline constexpr auto kBorder = int32_t{32};
+
+// Capacity for corners surviving non-maximum suppression, and the number kept
+// after ranking by (score desc, y asc, x asc).
+inline constexpr auto kMaxCandidates = uint32_t{1} << 19;
+inline constexpr auto kMaxKeypoints = uint32_t{2000};
+
+// ---- Shared containers ------------------------------------------------------
+
+// Fixed-capacity list. Large instances live on the heap behind a unique_ptr.
+template <class T, uint32_t N>
+struct BoundedList {
+  uint32_t len;
+  T data[N];
+
+  // Appends x. Returns false and drops x when the list is full.
+  auto push(const T& x) -> bool {
+    if (len == N) return false;
+    data[len++] = x;
+    return true;
+  }
+};
+
+// Heap-allocates an empty list without zeroing its storage.
+template <class List>
+auto make_list() -> std::unique_ptr<List> {
+  auto list = std::make_unique_for_overwrite<List>();
+  list->len = 0;
+  return list;
+}
+
+struct Keypoint {
+  int32_t x;
+  int32_t y;
+  int64_t score;  // Harris score, see kHarrisKInv
+};
+
+using KeypointList = BoundedList<Keypoint, kMaxKeypoints>;
+
 // images[0] is the left image (A), images[1] is the right image (B),
 // which gets warped onto A's frame.
 using StitchFn = auto (*)(ImageView images[2]) -> OwnedImage;
