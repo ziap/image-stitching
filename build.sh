@@ -7,9 +7,12 @@
 # Sources and references:
 #   - None.
 
-CXX="${CXX:-clang++}"
+# Any C++20 compiler; c++ is g++ on Ubuntu/Colab.
+CXX="${CXX:-c++}"
 
-CXXFLAGS="-std=c++20 -O3 -Wall -Wextra -pedantic -Wvla -Wdouble-promotion"
+# -mpopcnt: std::popcount becomes one POPCNT instruction (every x86-64 CPU
+# since ~2008) instead of a slow libgcc call under GCC.
+CXXFLAGS="-std=c++20 -O3 -mpopcnt -Wall -Wextra -pedantic -Wvla -Wdouble-promotion"
 # Vendored headers are included as system headers so their warnings stay quiet.
 INCLUDES="-Isrc -Igenerated -isystem vendor"
 

@@ -148,8 +148,8 @@ Requirements:
 - CUDA isn't needed yet; it will be once V1 lands.
 
 ```sh
-./build.sh              # clang++ by default
-CXX=g++ ./build.sh      # or g++
+./build.sh              # c++ by default (g++ on Ubuntu and Colab)
+CXX=clang++ ./build.sh  # or clang++
 ```
 
 `build.sh` does three things, in order:
