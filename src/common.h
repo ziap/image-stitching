@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -59,6 +60,37 @@ static_assert([] {
   return sum == uint32_t{1} << kBlurShift;
 }());
 
+// Scale pyramid: level 0 is the grayscale image, and each further level is
+// the previous one (unblurred) shrunk by 5/4, so every kPyramidIn x kPyramidIn
+// block becomes kPyramidOut x kPyramidOut, sizes rounded down. Keypoints are
+// detected on every level's grayscale image and described on its blurred one,
+// so the same fixed windows cover a 1.25^l times larger area at level l.
+//
+// Pixel centers stay aligned: output pixel i samples the source at
+// 1.25 i + 0.125, which for i = 4k + j lies between source pixels 5k + j and
+// 5k + j + 1 at fraction (2j + 1) / 8. Bilinear weights are therefore in
+// eighths, kPyramidWeights[j], and the 2x2 product sums to 64: one integer
+// rounding per pixel, kPyramidShift.
+inline constexpr auto kPyramidLevels = int32_t{8};
+inline constexpr auto kPyramidIn = uint32_t{5};
+inline constexpr auto kPyramidOut = uint32_t{4};
+inline constexpr uint32_t kPyramidWeights[kPyramidOut][2] = {{7, 1}, {5, 3}, {3, 5}, {1, 7}};
+inline constexpr auto kPyramidShift = uint32_t{6};
+static_assert([] {
+  for (const auto& w : kPyramidWeights)
+    if (w[0] + w[1] != uint32_t{1} << (kPyramidShift / 2)) return false;
+  return true;
+}());
+
+// Level l's pixel (x, y) is level 0's ((x + 0.5) s - 0.5, (y + 0.5) s - 0.5)
+// with s = kLevelScale[l] = 1.25^l (exact in float).
+inline constexpr auto kLevelScale = [] {
+  auto s = std::array<float, kPyramidLevels>{};
+  s[0] = 1.0f;
+  for (auto l = int32_t{1}; l < kPyramidLevels; ++l) s[l] = s[l - 1] * (float)kPyramidIn / (float)kPyramidOut;
+  return s;
+}();
+
 // ---- Stage 2: keypoint detection parameters --------------------------------
 
 // FAST-9: a pixel is a corner candidate if at least kFastArc contiguous pixels
@@ -85,10 +117,43 @@ inline constexpr auto kHarrisKInv = int64_t{25};
 // (Harris, orientation circle, rotated BRIEF pattern) stays inside the image.
 inline constexpr auto kBorder = int32_t{32};
 
-// Capacity for corners surviving non-maximum suppression, and the number kept
-// after ranking by (score desc, y asc, x asc).
+// Non-maximum suppression keeps a corner only if it beats every other corner
+// within this radius on its level (a 9x9 window). Wider than 3x3 so dense
+// clusters (foliage, lit windows) don't take a level's whole share, which
+// spreads the matches and keeps H accurate far from the overlap. The same on
+// every level and image size: the pyramid already covers scale.
+inline constexpr auto kNmsRadius = int32_t{4};
+static_assert(kNmsRadius <= kBorder, "suppression window must stay inside the image");
+
+// Capacity for corners surviving non-maximum suppression on one level, and
+// the number kept over all levels.
 inline constexpr auto kMaxCandidates = uint32_t{1} << 19;
 inline constexpr auto kMaxKeypoints = uint32_t{2000};
+
+// Each level keeps its kLevelKeypoints[l] best candidates by (score desc,
+// y asc, x asc), plus whatever the finer levels left unused. Shares follow
+// level area (ratio 16/25 per level, as in ORB), so features spread over
+// scales instead of the finest level taking all of them. Integer weights
+// 16^l * 25^(L-1-l); the last level takes the rounding remainder, so the
+// shares sum to kMaxKeypoints.
+inline constexpr auto kLevelKeypoints = [] {
+  auto weights = std::array<uint64_t, kPyramidLevels>{};
+  auto total = uint64_t{0};
+  for (auto l = int32_t{0}; l < kPyramidLevels; ++l) {
+    weights[l] = 1;
+    for (auto i = int32_t{0}; i < l; ++i) weights[l] *= kPyramidOut * kPyramidOut;
+    for (auto i = l + 1; i < kPyramidLevels; ++i) weights[l] *= kPyramidIn * kPyramidIn;
+    total += weights[l];
+  }
+  auto shares = std::array<uint32_t, kPyramidLevels>{};
+  auto assigned = uint32_t{0};
+  for (auto l = int32_t{0}; l < kPyramidLevels - 1; ++l) {
+    shares[l] = (uint32_t)(kMaxKeypoints * weights[l] / total);
+    assigned += shares[l];
+  }
+  shares[kPyramidLevels - 1] = kMaxKeypoints - assigned;
+  return shares;
+}();
 
 // ---- Stage 3: description parameters (ORB) ---------------------------------
 // Both orientation and BRIEF tests run on the blurred image.
@@ -218,8 +283,9 @@ auto make_list() -> std::unique_ptr<List> {
 }
 
 struct Keypoint {
-  int32_t x;
+  int32_t x;      // pixel on its pyramid level
   int32_t y;
+  int32_t level;  // pyramid level, see kLevelScale for level-0 coordinates
   int64_t score;  // Harris score, see kHarrisKInv
 };
 

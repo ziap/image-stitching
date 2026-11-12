@@ -187,8 +187,8 @@ struct Figures {
   }
 };
 
-// Stage 1: a zoomed crop of A, grayscale next to blurred.
-auto figure_preprocess(const Figures& f, const Preprocessed& pre_a) -> void {
+// Stage 1: a zoomed crop of A (pyramid level 0), grayscale next to blurred.
+auto figure_preprocess(const Figures& f, const Level& pre_a) -> void {
   const auto crop = Rect{
       .x0 = f.a.width * 7 / 20,
       .y0 = f.a.height * 5 / 18,
@@ -200,32 +200,37 @@ auto figure_preprocess(const Figures& f, const Preprocessed& pre_a) -> void {
   f.save("01_preprocess.jpg", side_by_side(view(gray), view(blurred)));
 }
 
-// Stage 2: keypoints on both grayscale images.
-auto figure_keypoints(const Figures& f, const std::array<Preprocessed, 2>& pre,
+// Stage 2: keypoints on both grayscale images, at their level-0 position,
+// the circle growing with the pyramid level they were found on.
+auto figure_keypoints(const Figures& f, const std::array<Pyramid, 2>& pre,
                       const std::array<std::unique_ptr<KeypointList>, 2>& keypoints) -> void {
-  auto img = side_by_side(view(gray_to_rgb(pre[0].gray)), view(gray_to_rgb(pre[1].gray)));
+  auto img = side_by_side(view(gray_to_rgb(pre[0][0].gray)), view(gray_to_rgb(pre[1][0].gray)));
   for (auto s = 0; s < 2; ++s)
     for (auto i = uint32_t{0}; i < keypoints[s]->len; ++i) {
       const auto& k = keypoints[s]->data[i];
-      circle(img, {(float)k.x + (float)(s * f.a.width), (float)k.y}, 4, kGreen, 2);
+      const auto p = base_position(k);
+      circle(img, {p.x + (float)(s * f.a.width), p.y}, 4 * kLevelScale[k.level], kGreen, 2);
     }
   f.save("02_keypoints.jpg", img);
 }
 
-// Stage 3: the orientation of every keypoint in A.
-auto figure_orientation(const Figures& f, const GrayImage& blurred_a, const KeypointList& kps_a) -> void {
-  auto img = gray_to_rgb(blurred_a);
+// Stage 3: the orientation of every keypoint in A, measured on its level and
+// drawn at level-0 size.
+auto figure_orientation(const Figures& f, const Pyramid& pre_a, const KeypointList& kps_a) -> void {
+  auto img = gray_to_rgb(pre_a[0].blurred);
   for (auto i = uint32_t{0}; i < kps_a.len; ++i) {
     const auto& k = kps_a.data[i];
-    const auto angle = 2 * std::numbers::pi_v<float> * (float)orientation_bin(blurred_a, k.x, k.y) / kAngleBins;
-    const auto p = Point2{(float)k.x, (float)k.y};
-    circle(img, p, 5, kYellow, 1);
-    line(img, p, {p.x + 12 * std::cos(angle), p.y + 12 * std::sin(angle)}, kRed, 2);
+    const auto bin = orientation_bin(pre_a[k.level].blurred, k.x, k.y);
+    const auto angle = 2 * std::numbers::pi_v<float> * (float)bin / kAngleBins;
+    const auto p = base_position(k);
+    const auto s = kLevelScale[k.level];
+    circle(img, p, 5 * s, kYellow, 1);
+    line(img, p, {p.x + 12 * s * std::cos(angle), p.y + 12 * s * std::sin(angle)}, kRed, 2);
   }
   f.save("03_orientation.jpg", img);
 }
 
-// Stage 3: keypoint k's patch, enlarged, with its first 64 BRIEF tests
+// Stage 3: keypoint k's patch on its level, enlarged, with its first 64 BRIEF tests
 // (green: bit set, I(p) < I(q); red: bit clear).
 auto figure_brief_pattern(const Figures& f, const GrayImage& blurred_a, const Keypoint& k, const Descriptor& d)
     -> void {
@@ -299,14 +304,15 @@ auto main(int argc, char** argv) -> int {
   figures.save("00_input.jpg", side_by_side(a, b));
 
   const auto pre = std::array{preprocess(a), preprocess(b)};
-  figure_preprocess(figures, pre[0]);
+  figure_preprocess(figures, pre[0][0]);
 
-  const auto keypoints = std::array{detect(pre[0].gray), detect(pre[1].gray)};
+  const auto keypoints = std::array{detect(pre[0]), detect(pre[1])};
   figure_keypoints(figures, pre, keypoints);
 
-  const auto descriptors = std::array{describe(pre[0].blurred, *keypoints[0]), describe(pre[1].blurred, *keypoints[1])};
-  figure_orientation(figures, pre[0].blurred, *keypoints[0]);
-  figure_brief_pattern(figures, pre[0].blurred, keypoints[0]->data[0], descriptors[0]->data[0]);
+  const auto descriptors = std::array{describe(pre[0], *keypoints[0]), describe(pre[1], *keypoints[1])};
+  figure_orientation(figures, pre[0], *keypoints[0]);
+  const auto& first = keypoints[0]->data[0];
+  figure_brief_pattern(figures, pre[0][first.level].blurred, first, descriptors[0]->data[0]);
 
   const auto matches = match(*descriptors[0], *descriptors[1]);
   const auto cs = correspondences(*keypoints[0], *keypoints[1], *matches);

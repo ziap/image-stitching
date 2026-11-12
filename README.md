@@ -32,7 +32,8 @@ functions) on [`test-images/small/img5.jpg`](test-images/small/img5.jpg) and
 
 - **Grayscale:** BT.601 luma in 8-bit fixed point, `(77·R + 150·G + 29·B + 128) >> 8`.
 - **Blur:** 11-tap binomial filter `[1 10 45 120 210 252 210 120 45 10 1] / 1024` (σ ≈ 1.58), applied as a horizontal pass, then a vertical pass, each rounded back to 8 bits. Pixels beyond the edge repeat the edge pixel.
-- **Both are kept:** the unblurred image feeds keypoint detection; the blurred one feeds the descriptors.
+- **Scale pyramid:** 8 levels, each the previous (unblurred) level shrunk by 5/4, down to 1/4.77 of the original. 5/4 is the one ratio near ORB's usual 1.2 with exact integer bilinear weights. Every 5 source pixels become 4, and output pixel `4k + j` samples between source pixels `5k + j` and `5k + j + 1` with weights `(7 − 2j, 1 + 2j) / 8`, which keeps pixel centers aligned. In 2D the weights sum to 64, so each pixel is `(Σ w·p + 32) >> 6`, rounded once.
+- **Both are kept, on every level:** the unblurred image feeds keypoint detection; the blurred one feeds the descriptors.
 
 All arithmetic is integer, so GPU versions can match V0 byte for byte.
 
@@ -43,23 +44,25 @@ All arithmetic is integer, so GPU versions can match V0 byte for byte.
 
 1. **FAST-9:** a pixel is a candidate if 9 contiguous pixels on the radius-3 circle around it are all brighter or all darker than it by more than 12. Checking the 4 compass points first rejects most pixels early.
 2. **Harris score:** Sobel gradients summed over a 7×7 window; k = 1/25 exactly, so the score is the integer `25·(A·B − C²) − (A + B)²`. Only positive scores (corners, not edges) are kept.
-3. **Non-maximum suppression:** keep a candidate only if it beats its 8 neighbors. Ties are broken by raster order.
-4. **Top-K:** the 2000 best, ordered by (score desc, y, x), so every version gets the same list.
+3. **Non-maximum suppression:** keep a candidate only if it beats every other corner in its 9×9 window. Ties are broken by raster order. A window wider than 3×3 stops dense clusters from taking a level's whole share, and the matches that spread out keep H accurate far from the overlap.
+4. **Top-K per level:** each level keeps its best candidates, ordered by (score desc, y, x) so every version gets the same list. Level shares follow level area (ratio 16/25 per level, as in ORB): 740, 474, 303, 194, 124, 79, 50 and 36 of the 2000. A level that has fewer candidates than its share passes the rest on to the next level.
 
-Keypoints stay at least 32 px from the image border. This pair yields 1501 and 1776 keypoints.
+All of this runs on every pyramid level. Keypoints stay at least 32 px from their level's border, and are mapped back to full-size coordinates, `(x + 0.5)·1.25^l − 0.5`, only for RANSAC. Since the windows are fixed in pixels, a keypoint on level l uses a window that covers 1.25^l times more of the scene. Without that, a 4K image's windows see only a quarter of the scene they see at 1080p, which isn't enough on the night scene. This pair yields 2000 and 2000 keypoints.
 
 ![Keypoints](test-images/demo-stages/02_keypoints.jpg)
+*Circle size grows with the pyramid level the keypoint was found on.*
 
 ### 3. Description (ORB)
 
 - **Orientation:** the intensity centroid over a radius-15 disc, `atan2(Σ y·I, Σ x·I)`. It's rounded to one of 30 bins of 12°, using integer cross products against precomputed bin boundaries (no `atan2`).
 - **Rotated BRIEF:** 256 point-pair tests `I(p) < I(q)` on the blurred image, with the pattern rotated to the keypoint's bin. Each descriptor is 32 bytes.
+- **Per level:** both run on the blurred image of the keypoint's own pyramid level.
 - **The pattern:** Gaussian point pairs (BRIEF's "G II" layout, σ = 31/5) inside the radius-15 circle, drawn from a seeded generator ([`src/rng.h`](src/rng.h), seed `kBriefSeed`).
   - All 30 rotated copies are generated at build time by [`tools/gen_brief_pattern.cpp`](tools/gen_brief_pattern.cpp) into `generated/brief_pattern.h`.
   - Rotations round symmetrically, so rotating an image by 180° gives exactly the same descriptors.
 
 ![Orientation per keypoint](test-images/demo-stages/03_orientation.jpg)
-*Image A's keypoints with their orientation (red tick).*
+*Image A's keypoints with their orientation (red tick), drawn at full-size scale.*
 
 ![BRIEF tests of one keypoint](test-images/demo-stages/03_brief_pattern.jpg)
 *The strongest keypoint's patch, 12× enlarged, with its first 64 of 256 tests:
@@ -73,7 +76,7 @@ green sets the bit (`I(p) < I(q)`), red clears it.*
   - best ≤ 64 bits;
   - cross-check: B's nearest neighbor is the same point in A.
 
-396 matches here.
+433 matches here.
 
 ![Matches](test-images/demo-stages/04_matches.jpg)
 
@@ -83,7 +86,7 @@ green sets the bit (`I(p) < I(q)`), red clears it.*
 - **Fit:** DLT with h₃₃ = 1 in Hartley-normalized coordinates, solved by Householder QR in single precision. The same solver handles both the exact 4-point case and the least-squares refit.
 - **Scoring:** a match is an inlier within 3 px. The hypothesis with the most inliers wins (the earliest on a tie). It's then refit on all its inliers. Fewer than 12 inliers means no panorama.
 
-356 of the 396 matches are inliers (green); the outliers are red.
+358 of the 433 matches are inliers (green); the outliers are red.
 
 ![RANSAC inliers and outliers](test-images/demo-stages/05_ransac.jpg)
 
@@ -109,7 +112,7 @@ the origin to the image center:
 3. **Model check:** the camera model must reproduce H. For each of B's corners, the ray H implies and the ray the camera implies (R times B's own ray) may differ by at most 5% of the image width, measured as f times the angle between them. An angle doesn't grow with perspective the way a distance in A's image plane does, so large rotations aren't penalized. Otherwise, for example when the two shots used different zoom, the panorama falls back to planar.
 4. **Mapping:** canvas pixel `(u, v)` is the ray `d = (sin(u/f), v/f, cos(u/f))` in A's camera frame. It lands in A at `f·(dₓ, d_y)/d_z + c_A`, and in B at the same projection of `Rᵀ·d`, plus `c_B`.
 
-For this pair, f = 1290 px (a 52.8° horizontal field of view), and the model
+For this pair, f = 1302 px (a 52.3° horizontal field of view), and the model
 check passes.
 
 The same images with a 64 px grid drawn on them (yellow on A, cyan on B), warped both ways:
@@ -121,7 +124,7 @@ The same images with a 64 px grid drawn on them (yellow on A, cyan on B), warped
 *Cylindrical: vertical lines stay vertical, horizontal lines bend gently, and
 B keeps its scale.*
 
-On this pair, black padding drops from 17.7% of the canvas (planar) to 5.3%
+On this pair, black padding drops from 17.4% of the canvas (planar) to 5.4%
 (cylindrical). OpenCV's spherical stitcher also leaves 5.3%.
 
 #### Sampling and blending
@@ -134,10 +137,10 @@ On this pair, black padding drops from 17.7% of the canvas (planar) to 5.3%
 *Blue: A only. Orange: B only. Blended in between, by B's weight.*
 
 ![Cylindrical panorama](test-images/demo-stages/07_panorama.jpg)
-*Final panorama (cylindrical), 1665×738.*
+*Final panorama (cylindrical), 1667×739.*
 
 ![Planar panorama](test-images/demo-stages/07_panorama_planar.jpg)
-*The same pair with the planar fallback, for comparison, 2047×947.*
+*The same pair with the planar fallback, for comparison, 2042×942.*
 
 ## Building
 
@@ -169,7 +172,7 @@ CXX=clang++ ./build.sh  # or clang++
 
 ```sh
 $ ./build/stitch test-images/small/img5.jpg test-images/small/img6.jpg pano.jpg --version 0
-version 0: 1280x720 + 1280x720 -> 1665x738, avg 83.006 ms, min 81.449 ms over 5 runs
+version 0: 1280x720 + 1280x720 -> 1667x739, avg 141.971 ms, min 140.421 ms over 5 runs
 ```
 
 To regenerate this README's illustrations:
@@ -202,9 +205,9 @@ The indoor pair, end to end. Single thread, AMD Ryzen 5 5600G, clang 21,
 
 | Input | Panorama | V0 time |
 |---|---|---|
-| 1280×720 | 1665×738 | 83 ms |
-| 1920×1080 | 2498×1107 | 164 ms |
-| 3840×2160 | 4983×2210 | 588 ms |
+| 1280×720 | 1667×739 | 142 ms |
+| 1920×1080 | 2497×1107 | 289 ms |
+| 3840×2160 | 4981×2207 | 1125 ms |
 
 Per-stage timings and the CUDA versions are next.
 

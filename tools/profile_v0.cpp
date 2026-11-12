@@ -43,8 +43,8 @@ struct StageInfo {
 };
 
 constexpr auto kStages = std::array<StageInfo, kStageCount>{
-    StageInfo{.id = "1", .name = "Preprocess (gray + blur, both images)"},
-    StageInfo{.id = "2", .name = "Detect (FAST + Harris + NMS + top-K)"},
+    StageInfo{.id = "1", .name = "Preprocess (gray + pyramid + blur, both images)"},
+    StageInfo{.id = "2", .name = "Detect (FAST + Harris + NMS + top-K, all levels)"},
     StageInfo{.id = "3", .name = "Describe (orientation + rotated BRIEF)"},
     StageInfo{.id = "4", .name = "Match (Hamming, ratio test, cross-check)"},
     StageInfo{.id = "5", .name = "RANSAC homography"},
@@ -80,10 +80,9 @@ auto run_stages(ImageView images[2]) -> Run {
   const auto& b = images[1];
 
   const auto pre = timed(ms, kPreprocess, [&] { return std::array{preprocess(a), preprocess(b)}; });
-  const auto keypoints = timed(ms, kDetect, [&] { return std::array{detect(pre[0].gray), detect(pre[1].gray)}; });
-  const auto descriptors = timed(ms, kDescribe, [&] {
-    return std::array{describe(pre[0].blurred, *keypoints[0]), describe(pre[1].blurred, *keypoints[1])};
-  });
+  const auto keypoints = timed(ms, kDetect, [&] { return std::array{detect(pre[0]), detect(pre[1])}; });
+  const auto descriptors =
+      timed(ms, kDescribe, [&] { return std::array{describe(pre[0], *keypoints[0]), describe(pre[1], *keypoints[1])}; });
   const auto matches = timed(ms, kMatch, [&] { return match(*descriptors[0], *descriptors[1]); });
   const auto homography =
       timed(ms, kRansac, [&] { return ransac(*correspondences(*keypoints[0], *keypoints[1], *matches)); });

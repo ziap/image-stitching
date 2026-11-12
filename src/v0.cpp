@@ -38,9 +38,17 @@
 
 namespace {
 
-struct Preprocessed {
-  GrayImage gray;     // unblurred, for keypoint detection
+struct Level {
+  GrayImage gray;     // unblurred, for keypoint detection and the next level
   GrayImage blurred;  // for descriptors
+};
+
+// Level 0 is the full-size image; see kPyramidLevels.
+using Pyramid = std::array<Level, kPyramidLevels>;
+
+struct Point2 {
+  float x;
+  float y;
 };
 
 auto make_gray(uint32_t width, uint32_t height) -> GrayImage {
@@ -101,10 +109,47 @@ auto blur_vertical(const GrayImage& src) -> GrayImage {
   return dst;
 }
 
-auto preprocess(const ImageView& src) -> Preprocessed {
-  auto gray = to_gray(src);
-  auto blurred = blur_vertical(blur_horizontal(gray));
-  return Preprocessed{.gray = std::move(gray), .blurred = std::move(blurred)};
+// The next pyramid level: each kPyramidIn x kPyramidIn block becomes
+// kPyramidOut x kPyramidOut by bilinear sampling with the weights in
+// kPyramidWeights, both directions at once and rounded once. Output pixel
+// 4k + j reads source pixels 5k + j and 5k + j + 1, which exist for every
+// output pixel since the size is rounded down.
+auto downscale(const GrayImage& src) -> GrayImage {
+  auto dst = make_gray(src.width * kPyramidOut / kPyramidIn, src.height * kPyramidOut / kPyramidIn);
+  for (auto y = uint32_t{0}; y < dst.height; ++y) {
+    const auto sy = y / kPyramidOut * kPyramidIn + y % kPyramidOut;
+    const auto* wy = kPyramidWeights[y % kPyramidOut];
+    const auto* row0 = &src.buffer[(uint64_t)sy * src.width];
+    const auto* row1 = row0 + src.width;
+    auto* out = &dst.buffer[(uint64_t)y * dst.width];
+    for (auto x = uint32_t{0}; x < dst.width; ++x) {
+      const auto sx = x / kPyramidOut * kPyramidIn + x % kPyramidOut;
+      const auto* wx = kPyramidWeights[x % kPyramidOut];
+      const auto top = wx[0] * row0[sx] + wx[1] * row0[sx + 1];
+      const auto bottom = wx[0] * row1[sx] + wx[1] * row1[sx + 1];
+      out[x] = (wy[0] * top + wy[1] * bottom + (uint32_t{1} << (kPyramidShift - 1))) >> kPyramidShift;
+    }
+  }
+  return dst;
+}
+
+auto blurred(const GrayImage& gray) -> GrayImage {
+  return blur_vertical(blur_horizontal(gray));
+}
+
+// Grayscale, the pyramid of shrunk grayscale levels, and each level blurred.
+auto preprocess(const ImageView& src) -> Pyramid {
+  auto pyramid = Pyramid{};
+  pyramid[0].gray = to_gray(src);
+  for (auto l = int32_t{1}; l < kPyramidLevels; ++l) pyramid[l].gray = downscale(pyramid[l - 1].gray);
+  for (auto& level : pyramid) level.blurred = blurred(level.gray);
+  return pyramid;
+}
+
+// A level-l pixel's position in level 0 (pixel centers aligned).
+auto base_position(const Keypoint& k) -> Point2 {
+  const auto s = kLevelScale[k.level];
+  return Point2{.x = ((float)k.x + 0.5f) * s - 0.5f, .y = ((float)k.y + 0.5f) * s - 0.5f};
 }
 
 // ---- Stage 2: keypoint detection --------------------------------------------
@@ -171,14 +216,22 @@ auto harris_score(const GrayImage& img, int32_t x, int32_t y) -> int64_t {
   return kHarrisKInv * (a * b - c * c) - (a + b) * (a + b);
 }
 
-// Keeps a candidate only if its score beats its 8 neighbors. Ties are broken
-// by raster order: strictly greater than the 4 neighbors before it, at least
-// equal to the 4 after it, so exactly one of two equal neighbors survives.
-// `center` points into a score map whose rows are `width` long.
+// Keeps a candidate only if its score beats every neighbor within kNmsRadius.
+// Ties are broken by raster order: strictly greater than every neighbor
+// before it, at least equal to every neighbor after it, so exactly one of two
+// equal neighbors survives. `center` points into a score map whose rows are
+// `width` long.
 auto is_local_max(const int64_t* center, uint32_t width) -> bool {
   const auto s = center[0];
-  return s > center[-(int64_t)width - 1] && s > center[-(int64_t)width] && s > center[-(int64_t)width + 1] &&
-         s > center[-1] && s >= center[1] && s >= center[width - 1] && s >= center[width] && s >= center[width + 1];
+  for (auto dy = -kNmsRadius; dy <= kNmsRadius; ++dy) {
+    for (auto dx = -kNmsRadius; dx <= kNmsRadius; ++dx) {
+      const auto neighbor = center[(int64_t)dy * width + dx];
+      const auto before = dy < 0 || (dy == 0 && dx < 0);
+      const auto after = dy > 0 || (dy == 0 && dx > 0);
+      if ((before && neighbor >= s) || (after && neighbor > s)) return false;
+    }
+  }
+  return true;
 }
 
 // FAST + Harris into a dense map: the Harris score of each FAST corner,
@@ -196,40 +249,48 @@ auto score_map(const GrayImage& img) -> std::unique_ptr<int64_t[]> {
 
 // Local maxima among positive (corner) scores, in raster order. kNoScore is
 // negative, so it is skipped too.
-auto local_maxima(const int64_t* scores, const GrayImage& img) -> std::unique_ptr<CandidateList> {
+auto local_maxima(const int64_t* scores, const GrayImage& img, int32_t level) -> std::unique_ptr<CandidateList> {
   const auto w = (int32_t)img.width, h = (int32_t)img.height;
   auto candidates = make_list<CandidateList>();
   for (auto y = kBorder; y < h - kBorder; ++y) {
     for (auto x = kBorder; x < w - kBorder; ++x) {
       const auto* center = &scores[(uint64_t)y * img.width + x];
-      if (*center > 0 && is_local_max(center, img.width)) candidates->push(Keypoint{.x = x, .y = y, .score = *center});
+      if (*center > 0 && is_local_max(center, img.width))
+        candidates->push(Keypoint{.x = x, .y = y, .level = level, .score = *center});
     }
   }
   return candidates;
 }
 
-// The kMaxKeypoints best candidates by (score desc, y asc, x asc): a total
-// order, so every version returns the same list whatever order compaction
-// produced. Reorders `candidates`.
-auto strongest(CandidateList& candidates) -> std::unique_ptr<KeypointList> {
-  const auto k = std::min(candidates.len, kMaxKeypoints);
+// Appends the `count` best candidates by (score desc, y asc, x asc) to `out`:
+// a total order, so every version keeps the same ones whatever order
+// compaction produced. Reorders `candidates`. Returns how many were appended.
+auto append_strongest(CandidateList& candidates, uint32_t count, KeypointList& out) -> uint32_t {
+  const auto k = std::min(candidates.len, count);
   auto* first = candidates.data;
   std::partial_sort(first, first + k, first + candidates.len, [](const Keypoint& p, const Keypoint& q) {
     if (p.score != q.score) return p.score > q.score;
     if (p.y != q.y) return p.y < q.y;
     return p.x < q.x;
   });
-  auto out = make_list<KeypointList>();
-  std::copy_n(first, k, out->data);
-  out->len = k;
-  return out;
+  std::copy_n(first, k, out.data + out.len);
+  out.len += k;
+  return k;
 }
 
-// Up to kMaxKeypoints keypoints, in the order `strongest` gives.
-auto detect(const GrayImage& img) -> std::unique_ptr<KeypointList> {
-  const auto scores = score_map(img);
-  const auto candidates = local_maxima(scores.get(), img);
-  return strongest(*candidates);
+// Up to kMaxKeypoints keypoints, level by level (see kLevelKeypoints), each
+// level in the order `append_strongest` gives.
+auto detect(const Pyramid& pyramid) -> std::unique_ptr<KeypointList> {
+  auto out = make_list<KeypointList>();
+  auto budget = uint32_t{0};
+  for (auto l = int32_t{0}; l < kPyramidLevels; ++l) {
+    const auto& img = pyramid[l].gray;
+    budget += kLevelKeypoints[l];
+    const auto scores = score_map(img);
+    const auto candidates = local_maxima(scores.get(), img, l);
+    budget -= append_strongest(*candidates, budget, *out);
+  }
+  return out;
 }
 
 // ---- Stage 3: description (ORB) -----------------------------------------------
@@ -258,7 +319,8 @@ auto orientation_bin(const GrayImage& img, int32_t x, int32_t y) -> int32_t {
   return 0;
 }
 
-auto describe_one(const GrayImage& img, const Keypoint& kp) -> Descriptor {
+auto describe_one(const Pyramid& pyramid, const Keypoint& kp) -> Descriptor {
+  const auto& img = pyramid[kp.level].blurred;
   const auto& pattern = kBriefPatterns[orientation_bin(img, kp.x, kp.y)];
   auto d = Descriptor{};
   for (auto i = int32_t{0}; i < kDescriptorBits; ++i) {
@@ -269,10 +331,11 @@ auto describe_one(const GrayImage& img, const Keypoint& kp) -> Descriptor {
   return d;
 }
 
-// One descriptor per keypoint, in the same order. `img` is the blurred image.
-auto describe(const GrayImage& img, const KeypointList& keypoints) -> std::unique_ptr<DescriptorList> {
+// One descriptor per keypoint, in the same order, each on its level's blurred
+// image.
+auto describe(const Pyramid& pyramid, const KeypointList& keypoints) -> std::unique_ptr<DescriptorList> {
   auto out = make_list<DescriptorList>();
-  for (auto i = uint32_t{0}; i < keypoints.len; ++i) out->push(describe_one(img, keypoints.data[i]));
+  for (auto i = uint32_t{0}; i < keypoints.len; ++i) out->push(describe_one(pyramid, keypoints.data[i]));
   return out;
 }
 
@@ -330,11 +393,6 @@ auto match(const DescriptorList& a, const DescriptorList& b) -> std::unique_ptr<
 // Single precision throughout: it is what GPU versions can afford, and with
 // normalized coordinates and Householder QR it matches double to well under a
 // pixel on the test pairs.
-
-struct Point2 {
-  float x;
-  float y;
-};
 
 // One match as a point pair: `b` in image B maps to `a` in image A.
 struct Correspondence {
@@ -498,7 +556,7 @@ auto correspondences(const KeypointList& kps_a, const KeypointList& kps_b, const
   for (auto i = uint32_t{0}; i < matches.len; ++i) {
     const auto& ka = kps_a.data[matches.data[i].a];
     const auto& kb = kps_b.data[matches.data[i].b];
-    cs->push(Correspondence{.a = {.x = (float)ka.x, .y = (float)ka.y}, .b = {.x = (float)kb.x, .y = (float)kb.y}});
+    cs->push(Correspondence{.a = base_position(ka), .b = base_position(kb)});
   }
   return cs;
 }
@@ -936,11 +994,8 @@ auto warp_blend(const ImageView& a, const ImageView& b, const Mapping& mapping) 
 
 auto stitch_v0(ImageView images[2]) -> std::optional<OwnedImage> {
   const auto pre = std::array{preprocess(images[0]), preprocess(images[1])};
-  const auto keypoints = std::array{detect(pre[0].gray), detect(pre[1].gray)};
-  const auto descriptors = std::array{
-      describe(pre[0].blurred, *keypoints[0]),
-      describe(pre[1].blurred, *keypoints[1]),
-  };
+  const auto keypoints = std::array{detect(pre[0]), detect(pre[1])};
+  const auto descriptors = std::array{describe(pre[0], *keypoints[0]), describe(pre[1], *keypoints[1])};
   const auto matches = match(*descriptors[0], *descriptors[1]);
   const auto homography = ransac(*correspondences(*keypoints[0], *keypoints[1], *matches));
   if (!homography) return std::nullopt;
