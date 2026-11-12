@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 // All images are interleaved RGB, 8 bits per channel.
 inline constexpr auto kChannels = uint32_t{3};
@@ -241,4 +242,6 @@ struct Camera {
 
 // images[0] is the left image (A), images[1] is the right image (B),
 // which gets warped onto A's frame.
-using StitchFn = auto (*)(ImageView images[2]) -> OwnedImage;
+// Empty when no panorama can be made: too few matches or inliers, or no usable
+// projection for the homography.
+using StitchFn = auto (*)(ImageView images[2]) -> std::optional<OwnedImage>;

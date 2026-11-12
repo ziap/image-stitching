@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 #include "print.h"
@@ -33,6 +34,26 @@ auto make_rgb(uint32_t width, uint32_t height) -> OwnedImage {
       .height = height,
       .buffer = std::make_unique_for_overwrite<uint8_t[]>((uint64_t)width * height * kChannels),
   };
+}
+
+// A and B side by side, top-aligned, with black padding if the heights differ.
+auto side_by_side(const ImageView& a, const ImageView& b) -> OwnedImage {
+  const auto width = a.width + b.width;
+  const auto height = std::max(a.height, b.height);
+  const auto out_stride = (uint64_t)width * kChannels;
+  auto out = OwnedImage{
+      .width = width,
+      .height = height,
+      .buffer = std::make_unique<uint8_t[]>(out_stride * height),  // zeroed
+  };
+
+  const auto a_stride = (uint64_t)a.width * kChannels;
+  const auto b_stride = (uint64_t)b.width * kChannels;
+  for (auto y = uint64_t{0}; y < a.height; ++y)
+    std::memcpy(&out.buffer[y * out_stride], &a.buffer[y * a_stride], a_stride);
+  for (auto y = uint64_t{0}; y < b.height; ++y)
+    std::memcpy(&out.buffer[y * out_stride + a_stride], &b.buffer[y * b_stride], b_stride);
+  return out;
 }
 
 auto copy_of(const ImageView& src) -> OwnedImage {

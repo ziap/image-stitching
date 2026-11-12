@@ -66,6 +66,12 @@ auto main(int argc, char** argv) -> int {
 
   // Warm-up run, excluded from timing.
   auto result = stitch(images.data());
+  if (!result) {
+    println(stderr, "version {}: no panorama (too few matches or inliers, or no usable projection)", version);
+    stbi_image_free(images[0].buffer);
+    stbi_image_free(images[1].buffer);
+    return 1;
+  }
 
   using clock = std::chrono::high_resolution_clock;
   auto total_ms = 0.0;
@@ -80,9 +86,9 @@ auto main(int argc, char** argv) -> int {
   }
   println(stdout, "version {}: {}x{} + {}x{} -> {}x{}, avg {:.3f} ms, min {:.3f} ms over {} runs",
           version, images[0].width, images[0].height, images[1].width, images[1].height,
-          result.width, result.height, total_ms / runs, min_ms, runs);
+          result->width, result->height, total_ms / runs, min_ms, runs);
 
-  const auto ok = save(positional[2], result);
+  const auto ok = save(positional[2], *result);
   stbi_image_free(images[0].buffer);
   stbi_image_free(images[1].buffer);
   if (!ok) {

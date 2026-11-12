@@ -20,7 +20,7 @@ CUDA panorama stitcher (course project, see `requirements.pdf`). Build with `./b
 ## Project structure
 
 - `src/common.h`: shared types (`Image<Storage>`, `ImageView`, `OwnedImage`, `GrayImage`, `StitchFn`) and every algorithm parameter.
-- Each version `vN` lives in `src/vN.{h,cpp}` (or `.cu`) and exposes exactly `auto stitch_vN(ImageView images[2]) -> OwnedImage`. Register it in `kVersions` in `src/main.cpp`.
+- Each version `vN` lives in `src/vN.{h,cpp}` (or `.cu`) and exposes exactly `auto stitch_vN(ImageView images[2]) -> std::optional<OwnedImage>` (empty when no panorama can be made). Register it in `kVersions` in `src/main.cpp`.
 - `vendor/` holds stb headers, pinned to commit `c16853e` (newer master breaks `stbi_write_*`). Don't update them from master. They are included with `-isystem`, so don't fix their warnings.
 - `generated/brief_pattern.h` (gitignored) is written on every build by `tools/gen_brief_pattern.cpp`, which `build.sh` compiles and runs. Its output depends only on `kBriefSeed` in `common.h`; never edit it by hand.
 - `src/rng.h` (`Generator`) is the one seeded RNG for the app and tools. Anything random (pattern, RANSAC sampling) draws from it with a seed in `common.h`, never from `rand()` or `<random>`.

@@ -4,7 +4,6 @@
 #include <array>
 #include <bit>
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <numbers>
 #include <optional>
@@ -908,30 +907,9 @@ auto warp_blend(const ImageView& a, const ImageView& b, const Mapping& mapping) 
   return out;
 }
 
-// Fallback output when no homography was found: A and B side by side,
-// top-aligned, with black padding if the heights differ.
-auto side_by_side(const ImageView& a, const ImageView& b) -> OwnedImage {
-  const auto width = a.width + b.width;
-  const auto height = std::max(a.height, b.height);
-  const auto out_stride = (uint64_t)width * kChannels;
-  auto out = OwnedImage{
-      .width = width,
-      .height = height,
-      .buffer = std::make_unique<uint8_t[]>(out_stride * height),  // zeroed
-  };
-
-  const auto a_stride = (uint64_t)a.width * kChannels;
-  const auto b_stride = (uint64_t)b.width * kChannels;
-  for (auto y = uint64_t{0}; y < a.height; ++y)
-    std::memcpy(&out.buffer[y * out_stride], &a.buffer[y * a_stride], a_stride);
-  for (auto y = uint64_t{0}; y < b.height; ++y)
-    std::memcpy(&out.buffer[y * out_stride + a_stride], &b.buffer[y * b_stride], b_stride);
-  return out;
-}
-
 }  // namespace
 
-auto stitch_v0(ImageView images[2]) -> OwnedImage {
+auto stitch_v0(ImageView images[2]) -> std::optional<OwnedImage> {
   const auto pre = std::array{preprocess(images[0]), preprocess(images[1])};
   const auto keypoints = std::array{detect(pre[0].gray), detect(pre[1].gray)};
   const auto descriptors = std::array{
@@ -940,7 +918,7 @@ auto stitch_v0(ImageView images[2]) -> OwnedImage {
   };
   const auto matches = match(*descriptors[0], *descriptors[1]);
   const auto homography = ransac(*correspondences(*keypoints[0], *keypoints[1], *matches));
-  if (!homography) return side_by_side(images[0], images[1]);
+  if (!homography) return std::nullopt;
 
   // Cylindrical when the camera can be recovered from H, planar otherwise.
   if (const auto camera = camera_from_homography(homography->h, images[0], images[1])) {
@@ -949,5 +927,5 @@ auto stitch_v0(ImageView images[2]) -> OwnedImage {
   }
   if (const auto mapping = planar_mapping(images[0], images[1], homography->h))
     return warp_blend(images[0], images[1], *mapping);
-  return side_by_side(images[0], images[1]);
+  return std::nullopt;
 }
