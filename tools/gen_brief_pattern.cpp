@@ -15,6 +15,7 @@
 
 #define GEN_BRIEF_PATTERN
 #include "common.h"
+#include "print.h"
 #include "rng.h"
 
 #include <array>
@@ -86,7 +87,7 @@ auto draw_pairs() -> std::array<Pair, kDescriptorBits> {
 
 auto main(int argc, char** argv) -> int {
   if (argc != 2) {
-    std::fputs(std::format("usage: {} <output_header>\n", argv[0]).c_str(), stderr);
+    println(stderr, "usage: {} <output_header>", argv[0]);
     return 1;
   }
   // Write to a temporary file and rename it, so a failed run never leaves a
@@ -126,7 +127,7 @@ auto main(int argc, char** argv) -> int {
 
   file.close();
   if (!file) {
-    std::fputs(std::format("failed to write {}\n", tmp_path.string()).c_str(), stderr);
+    println(stderr, "failed to write {}", tmp_path.string());
     return 1;
   }
   std::filesystem::rename(tmp_path, path);

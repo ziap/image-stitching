@@ -16,3 +16,6 @@ build/gen_brief_pattern generated/brief_pattern.h
 SRCS="$(ls src/*.cpp)"
 
 $CXX $CXXFLAGS $INCLUDES -o build/stitch $SRCS
+
+# README illustrations: build/render_stages <image_a> <image_b> <output_dir>
+$CXX $CXXFLAGS $INCLUDES -o build/render_stages tools/render_stages.cpp

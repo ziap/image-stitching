@@ -8,24 +8,13 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <format>
 #include <iterator>
 #include <limits>
-#include <string>
 #include <string_view>
-#include <utility>
 
 #include "common.h"
+#include "print.h"
 #include "v0.h"
-
-// Stand-in for C++23 std::println, whose <print> header needs GCC 14+
-// (newer than Colab's default compiler).
-template <class... Args>
-static auto println(std::FILE* out, std::format_string<Args...> fmt, Args&&... args) -> void {
-  auto line = std::format(fmt, std::forward<Args>(args)...);
-  line += '\n';
-  std::fputs(line.c_str(), out);
-}
 
 static constexpr StitchFn kVersions[] = {
     stitch_v0,

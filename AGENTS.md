@@ -24,6 +24,7 @@ CUDA panorama stitcher (course project, see `requirements.pdf`). Build with `./b
 - `vendor/` holds stb headers, pinned to commit `c16853e` (newer master breaks `stbi_write_*`). Don't update them from master. They are included with `-isystem`, so don't fix their warnings.
 - `generated/brief_pattern.h` (gitignored) is written on every build by `tools/gen_brief_pattern.cpp`, which `build.sh` compiles and runs. Its output depends only on `kBriefSeed` in `common.h`; never edit it by hand.
 - `src/rng.h` (`Generator`) is the one seeded RNG for the app and tools. Anything random (pattern, RANSAC sampling) draws from it with a seed in `common.h`, never from `rand()` or `<random>`.
+- `tools/render_stages.cpp` includes `src/v0.cpp` to render README.md's per-stage illustrations into `test-images/demo-stages/`. When a V0 stage changes, rebuild and re-run it so the README stays truthful.
 - Keep `.clangd` flags in sync with `build.sh`.
 
 ## Algorithm rules

@@ -44,7 +44,8 @@ auto round_blur(uint32_t sum) -> uint8_t {
   return (sum + (uint32_t{1} << (kBlurShift - 1))) >> kBlurShift;
 }
 
-auto blur_horizontal(const GrayImage& src, GrayImage& dst) -> void {
+auto blur_horizontal(const GrayImage& src) -> GrayImage {
+  auto dst = make_gray(src.width, src.height);
   const auto w = (int32_t)src.width, h = (int32_t)src.height;
   for (auto y = int32_t{0}; y < h; ++y) {
     const auto* in = &src.buffer[(uint64_t)y * src.width];
@@ -56,9 +57,11 @@ auto blur_horizontal(const GrayImage& src, GrayImage& dst) -> void {
       out[x] = round_blur(sum);
     }
   }
+  return dst;
 }
 
-auto blur_vertical(const GrayImage& src, GrayImage& dst) -> void {
+auto blur_vertical(const GrayImage& src) -> GrayImage {
+  auto dst = make_gray(src.width, src.height);
   const auto w = (int32_t)src.width, h = (int32_t)src.height;
   for (auto y = int32_t{0}; y < h; ++y) {
     auto* out = &dst.buffer[(uint64_t)y * dst.width];
@@ -71,17 +74,13 @@ auto blur_vertical(const GrayImage& src, GrayImage& dst) -> void {
       out[x] = round_blur(sum);
     }
   }
+  return dst;
 }
 
 auto preprocess(const ImageView& src) -> Preprocessed {
-  auto out = Preprocessed{
-      .gray = to_gray(src),
-      .blurred = make_gray(src.width, src.height),
-  };
-  auto tmp = make_gray(src.width, src.height);
-  blur_horizontal(out.gray, tmp);
-  blur_vertical(tmp, out.blurred);
-  return out;
+  auto gray = to_gray(src);
+  auto blurred = blur_vertical(blur_horizontal(gray));
+  return Preprocessed{.gray = std::move(gray), .blurred = std::move(blurred)};
 }
 
 // ---- Stage 2: keypoint detection --------------------------------------------
@@ -508,17 +507,15 @@ auto refine(const Homography& h, const CorrespondenceList& cs) -> Homography {
 
 // Best of kRansacIterations 4-point hypotheses, refit on all its inliers.
 // Empty when there are too few matches or inliers for a reliable homography.
-auto ransac(const KeypointList& kps_a, const KeypointList& kps_b, const MatchList& matches)
-    -> std::optional<RansacResult> {
+auto ransac(const CorrespondenceList& cs) -> std::optional<RansacResult> {
   // draw_samples needs 4 distinct indices.
-  if (matches.len < 4) return std::nullopt;
-  const auto cs = correspondences(kps_a, kps_b, matches);
-  const auto best = best_hypothesis(*cs);
+  if (cs.len < 4) return std::nullopt;
+  const auto best = best_hypothesis(cs);
   if (best.inliers < kMinInliers) return std::nullopt;
 
-  const auto refined = refine(best.h, *cs);
+  const auto refined = refine(best.h, cs);
   // The refit can lose inliers.
-  const auto inliers = count_inliers(refined, *cs);
+  const auto inliers = count_inliers(refined, cs);
   if (inliers < kMinInliers) return std::nullopt;
   return RansacResult{.h = refined, .inliers = inliers};
 }
@@ -832,9 +829,16 @@ auto smoothstep(float t) -> float {
   return t * t * (3 - 2 * t);
 }
 
-// Distance (+1) from (x, y) to the border of a width x height image.
-auto edge_distance(Point2 p, uint32_t width, uint32_t height) -> float {
-  return std::min(std::min(p.x, p.y), std::min((float)(width - 1) - p.x, (float)(height - 1) - p.y)) + 1;
+// Distance (+1) from p to the border of img.
+auto edge_distance(const ImageView& img, Point2 p) -> float {
+  return std::min(std::min(p.x, p.y), std::min((float)(img.width - 1) - p.x, (float)(img.height - 1) - p.y)) + 1;
+}
+
+// Feathering weight of B where A (at qa) and B (at qb) both cover a pixel:
+// each image fades out toward its own border (see common.h).
+auto overlap_weight_b(const ImageView& a, Point2 qa, const ImageView& b, Point2 qb) -> float {
+  const auto da = edge_distance(a, qa), db = edge_distance(b, qb);
+  return smoothstep(db / (da + db));
 }
 
 auto inside(const ImageView& img, Point2 p) -> bool {
@@ -884,10 +888,7 @@ auto warp_blend(const ImageView& a, const ImageView& b, const Mapping& mapping) 
         }
       }
       if (in_b) sample_bilinear(b, qb, pb);
-      const auto weight_b =
-          !in_a ? 1.0f : !in_b ? 0.0f
-                               : smoothstep(edge_distance(qb, b.width, b.height) /
-                                            (edge_distance(qa, a.width, a.height) + edge_distance(qb, b.width, b.height)));
+      const auto weight_b = !in_a ? 1.0f : !in_b ? 0.0f : overlap_weight_b(a, qa, b, qb);
 
       auto* dst = &out.buffer[((uint64_t)cy * out.width + cx) * kChannels];
       for (auto c = uint32_t{0}; c < kChannels; ++c) {
@@ -930,7 +931,7 @@ auto stitch_v0(ImageView images[2]) -> OwnedImage {
       describe(pre[1].blurred, *keypoints[1]),
   };
   const auto matches = match(*descriptors[0], *descriptors[1]);
-  const auto homography = ransac(*keypoints[0], *keypoints[1], *matches);
+  const auto homography = ransac(*correspondences(*keypoints[0], *keypoints[1], *matches));
   if (!homography) return side_by_side(images[0], images[1]);
 
   // Cylindrical when the camera can be recovered from H, planar otherwise.

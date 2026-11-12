@@ -1,0 +1,228 @@
+# Panorama Stitching
+
+CSC14120 Parallel Programming, final project. Two overlapping photos taken
+from the same spot go in; one stitched panorama comes out.
+
+```
+image A ─┐ 1 preprocess → 2 detect → 3 describe ─┐
+         │                                       ├─ 4 match → 5 RANSAC → 6 warp + blend → panorama
+image B ─┘ 1 preprocess → 2 detect → 3 describe ─┘
+```
+
+Stages 1–3 run on each image independently; stages 4–6 need both. Every
+version of the program implements the same methods with the same parameters
+(all in [`src/common.h`](src/common.h)), so their timings are comparable.
+
+| Version | Status |
+|---|---|
+| V0, sequential C++ (reference) | done |
+| V1, basic CUDA | planned |
+| V2+, optimized CUDA | planned |
+
+## Walkthrough on the indoor pair
+
+Every image below is produced by the V0 code itself
+([`tools/render_stages.cpp`](tools/render_stages.cpp) calls V0's stage
+functions) on [`test-images/small/img5.jpg`](test-images/small/img5.jpg) and
+[`img6.jpg`](test-images/small/img6.jpg), 1280×720 each.
+
+![Input pair](test-images/demo-stages/00_input.jpg)
+
+### 1. Preprocessing
+
+- **Grayscale:** BT.601 luma in 8-bit fixed point, `(77·R + 150·G + 29·B + 128) >> 8`.
+- **Blur:** 11-tap binomial filter `[1 10 45 120 210 252 210 120 45 10 1] / 1024` (σ ≈ 1.58), applied as a horizontal pass, then a vertical pass, each rounded back to 8 bits. Pixels beyond the edge repeat the edge pixel.
+- **Both are kept:** the unblurred image feeds keypoint detection; the blurred one feeds the descriptors.
+
+All arithmetic is integer, so GPU versions can match V0 byte for byte.
+
+![Grayscale vs blurred, 3× zoom](test-images/demo-stages/01_preprocess.jpg)
+*A 3× zoomed crop of image A: grayscale (left), blurred (right).*
+
+### 2. Keypoint detection
+
+1. **FAST-9:** a pixel is a candidate if 9 contiguous pixels on the radius-3 circle around it are all brighter or all darker than it by more than 12. Checking the 4 compass points first rejects most pixels early.
+2. **Harris score:** Sobel gradients summed over a 7×7 window; k = 1/25 exactly, so the score is the integer `25·(A·B − C²) − (A + B)²`. Only positive scores (corners, not edges) are kept.
+3. **Non-maximum suppression:** keep a candidate only if it beats its 8 neighbors. Ties are broken by raster order.
+4. **Top-K:** the 2000 best, ordered by (score desc, y, x), so every version gets the same list.
+
+Keypoints stay at least 32 px from the image border. This pair yields 1501 and 1776 keypoints.
+
+![Keypoints](test-images/demo-stages/02_keypoints.jpg)
+
+### 3. Description (ORB)
+
+- **Orientation:** the intensity centroid over a radius-15 disc, `atan2(Σ y·I, Σ x·I)`. It's rounded to one of 30 bins of 12°, using integer cross products against precomputed bin boundaries (no `atan2`).
+- **Rotated BRIEF:** 256 point-pair tests `I(p) < I(q)` on the blurred image, with the pattern rotated to the keypoint's bin. Each descriptor is 32 bytes.
+- **The pattern:** Gaussian point pairs (BRIEF's "G II" layout, σ = 31/5) inside the radius-15 circle, drawn from a seeded generator ([`src/rng.h`](src/rng.h), seed `kBriefSeed`).
+  - All 30 rotated copies are generated at build time by [`tools/gen_brief_pattern.cpp`](tools/gen_brief_pattern.cpp) into `generated/brief_pattern.h`.
+  - Rotations round symmetrically, so rotating an image by 180° gives exactly the same descriptors.
+
+![Orientation per keypoint](test-images/demo-stages/03_orientation.jpg)
+*Image A's keypoints with their orientation (red tick).*
+
+![BRIEF tests of one keypoint](test-images/demo-stages/03_brief_pattern.jpg)
+*The strongest keypoint's patch, 12× enlarged, with its first 64 of 256 tests:
+green sets the bit (`I(p) < I(q)`), red clears it.*
+
+### 4. Matching
+
+- **Distance:** brute-force nearest neighbor by Hamming distance (`popcount(a ^ b)` over 8 words), both A→B and B→A.
+- **A match must pass all three:**
+  - Lowe's ratio test, best < 0.8 × second best, computed in integers as `best·5 < second·4`;
+  - best ≤ 64 bits;
+  - cross-check: B's nearest neighbor is the same point in A.
+
+396 matches here.
+
+![Matches](test-images/demo-stages/04_matches.jpg)
+
+### 5. Homography (RANSAC)
+
+- **Samples:** 2000 hypotheses, each from 4 distinct matches. All samples are drawn up front from the seeded generator (`kRansacSeed`), so every version tests the same hypotheses.
+- **Fit:** DLT with h₃₃ = 1 in Hartley-normalized coordinates, solved by Householder QR in single precision. The same solver handles both the exact 4-point case and the least-squares refit.
+- **Scoring:** a match is an inlier within 3 px. The hypothesis with the most inliers wins (the earliest on a tie). It's then refit on all its inliers. Fewer than 12 inliers means no panorama.
+
+356 of the 396 matches are inliers (green); the outliers are red.
+
+![RANSAC inliers and outliers](test-images/demo-stages/05_ransac.jpg)
+
+### 6. Warping and blending
+
+#### Planar vs. cylindrical projection
+
+The homography H maps B into A's image plane. That plane is the obvious canvas
+(**planar** projection), but straight-ahead rays and rays toward the edge hit
+it unevenly: a ray at angle θ lands at `x = f·tan θ`, so content stretches more
+and more toward the sides. A **cylinder** around the camera spaces equal
+angles equally (`u = f·θ`), which keeps the scale constant across the
+panorama.
+
+![Planar vs cylindrical surfaces](test-images/demo-stages/projection.svg)
+
+Going cylindrical needs the camera, not just H. For a camera that only
+rotates, `H = T_A · K · R · K⁻¹ · T_B⁻¹`, where `K = diag(f, f, 1)` and `T` moves
+the origin to the image center:
+
+1. **Focal length:** `M = K⁻¹ H' K` must be a scaled rotation, so its first two columns, and its first two rows, are orthogonal and of equal length. Each pair of constraints gives f² in closed form (Shum & Szeliski; OpenCV's `focalsFromHomography` uses the same formulas). f must give a horizontal field of view between about 11° and 120°.
+2. **Rotation:** `R = K⁻¹ H' K`, scaled to det 1 and orthonormalized.
+3. **Model check:** the camera model must reproduce H; rebuilt from f and R, it may move B's corners at most 5% of the image width from where H puts them. Otherwise, for example when the two shots used different zoom, the panorama falls back to planar.
+4. **Mapping:** canvas pixel `(u, v)` is the ray `d = (sin(u/f), v/f, cos(u/f))` in A's camera frame. It lands in A at `f·(dₓ, d_y)/d_z + c_A`, and in B at the same projection of `Rᵀ·d`, plus `c_B`.
+
+For this pair, f = 1290 px (a 52.8° horizontal field of view), and the model
+check passes.
+
+The same images with a 64 px grid drawn on them (yellow on A, cyan on B), warped both ways:
+
+![Planar mapping of a grid](test-images/demo-stages/06_grid_planar.jpg)
+*Planar: A is unchanged and B becomes a trapezoid that flares out to the right.*
+
+![Cylindrical mapping of a grid](test-images/demo-stages/06_grid_cylindrical.jpg)
+*Cylindrical: vertical lines stay vertical, horizontal lines bend gently, and
+B keeps its scale.*
+
+On this pair, black padding drops from 17.7% of the canvas (planar) to 5.3%
+(cylindrical). OpenCV's spherical stitcher also leaves 5.3%.
+
+#### Sampling and blending
+
+- **Sampling:** every canvas pixel is pulled back into A and into B (a gather, so there are no holes) and sampled bilinearly.
+- **Blending:** where both images cover a pixel, B's weight is `smoothstep(d_B / (d_A + d_B))`, where d_X is the distance (+1) to image X's own border. Each image fades out toward its edges, with zero slope at both ends of the overlap. That also hides the two photos' exposure difference.
+- **Safety cap:** a canvas larger than 4× A's area means a broken homography.
+
+![Coverage and blend weights](test-images/demo-stages/06_weights_cylindrical.jpg)
+*Blue: A only. Orange: B only. Blended in between, by B's weight.*
+
+![Cylindrical panorama](test-images/demo-stages/07_panorama.jpg)
+*Final panorama (cylindrical), 1665×738.*
+
+![Planar panorama](test-images/demo-stages/07_panorama_planar.jpg)
+*The same pair with the planar fallback, for comparison, 2047×947.*
+
+## Building
+
+Requirements:
+- Linux.
+- `clang++` 16+ or `g++` 13+ (C++20, including `<format>`).
+- No other dependencies: stb_image and stb_image_write are vendored in `vendor/`.
+- CUDA isn't needed yet; it will be once V1 lands.
+
+```sh
+./build.sh              # clang++ by default
+CXX=g++ ./build.sh      # or g++
+```
+
+`build.sh` does three things, in order:
+1. Compiles and runs `tools/gen_brief_pattern.cpp`, which writes `generated/brief_pattern.h`.
+2. Builds `build/stitch`.
+3. Builds `build/render_stages`.
+
+## Running
+
+```sh
+./build/stitch <left_image> <right_image> <output_image> --version <0..> [--runs N]
+```
+
+- **Images:** image B (right) is warped onto image A's frame.
+- **Output format:** set by the extension: `.png`, `.jpg` or `.bmp`.
+- **Timing:** one untimed warm-up run, then the average and minimum over `--runs` runs (default 5). Loading and saving are excluded.
+
+```sh
+$ ./build/stitch test-images/small/img5.jpg test-images/small/img6.jpg pano.jpg --version 0
+version 0: 1280x720 + 1280x720 -> 1665x738, avg 83.006 ms, min 81.449 ms over 5 runs
+```
+
+To regenerate this README's illustrations:
+
+```sh
+./build/render_stages test-images/small/img5.jpg test-images/small/img6.jpg test-images/demo-stages
+```
+
+## Results so far (V0)
+
+The indoor pair, end to end. Single thread, AMD Ryzen 5 5600G, clang 21,
+`-O3`, average of 5 runs:
+
+| Input | Panorama | V0 time |
+|---|---|---|
+| 1280×720 | 1665×738 | 83 ms |
+| 1920×1080 | 2498×1107 | 164 ms |
+| 3840×2160 | 4983×2210 | 588 ms |
+
+Per-stage timings and the CUDA versions are next.
+
+## Test images
+
+[`test-images/`](test-images/) holds three pairs (beach, Quebec City,
+indoor), each at 1280×720, 1920×1080 and 3840×2160. Pairs are `img1`+`img2`,
+`img3`+`img4` and `img5`+`img6`; the odd image is A.
+- **Licenses:** sources, authors and licenses are in [`test-images/SOURCES.md`](test-images/SOURCES.md). Most are CC BY-SA 3.0, which requires crediting the author.
+- **Beach pair:** its two photos were taken at different zoom (18 mm and 24 mm), so the camera-model check rejects the cylindrical projection and it stitches planar.
+
+## Project layout
+
+```
+src/common.h          shared types and every algorithm parameter
+src/rng.h             seeded generator shared by the app and the tools
+src/v0.{h,cpp}        V0: sequential reference implementation
+src/main.cpp          command line, image I/O, version dispatch, timing
+tools/                BRIEF pattern generator, README stage renderer
+generated/            build output: brief_pattern.h (gitignored)
+vendor/               stb_image, stb_image_write (pinned)
+test-images/          test pairs, sources, README illustrations
+```
+
+## References
+
+- E. Rosten, T. Drummond. *Machine learning for high-speed corner detection.* ECCV 2006. (FAST)
+- C. Harris, M. Stephens. *A combined corner and edge detector.* Alvey Vision Conference 1988.
+- M. Calonder, V. Lepetit, C. Strecha, P. Fua. *BRIEF: Binary Robust Independent Elementary Features.* ECCV 2010.
+- E. Rublee, V. Rabaud, K. Konolige, G. Bradski. *ORB: An efficient alternative to SIFT or SURF.* ICCV 2011.
+- D. Lowe. *Distinctive image features from scale-invariant keypoints.* IJCV 2004. (ratio test)
+- M. Fischler, R. Bolles. *Random sample consensus.* CACM 1981. (RANSAC)
+- R. Hartley. *In defense of the eight-point algorithm.* PAMI 1997. (coordinate normalization)
+- G. Golub, C. Van Loan. *Matrix Computations*, 4th ed., §5.3. (Householder QR; the same scheme as mpmath's `linalg.householder`)
+- H.-Y. Shum, R. Szeliski. *Construction of panoramic image mosaics with global and local alignment.* IJCV 2000. (focal length from a homography)
+- R. Szeliski. *Computer Vision: Algorithms and Applications*, 2nd ed., 2022.
+- OpenCV, `cv::detail::focalsFromHomography` and `cv::Stitcher`, used for comparison.
+- S. Barrett, [stb](https://github.com/nothings/stb) image libraries (public domain).
