@@ -4,9 +4,14 @@ CXX="${CXX:-clang++}"
 
 CXXFLAGS="-std=c++20 -O3 -Wall -Wextra -pedantic -Wvla -Wdouble-promotion"
 # Vendored headers are included as system headers so their warnings stay quiet.
-INCLUDES="-Isrc -isystem vendor"
+INCLUDES="-Isrc -Igenerated -isystem vendor"
 
-mkdir -p build
+mkdir -p build generated
+
+# Build and run the BRIEF pattern generator. Its output depends only on
+# kBriefSeed, so regenerating on every build is safe.
+$CXX $CXXFLAGS -Isrc -o build/gen_brief_pattern tools/gen_brief_pattern.cpp
+build/gen_brief_pattern generated/brief_pattern.h
 
 SRCS="$(ls src/*.cpp)"
 

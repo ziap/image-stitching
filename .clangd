@@ -1,5 +1,5 @@
 # Mirrors build.sh. With no compile_commands.json, clangd runs each file from
-# that file's own directory, so these paths are relative to src/.
+# that file's own directory, so these paths are relative to src/ (and tools/).
 CompileFlags:
   Compiler: clang++
   Add:
@@ -12,4 +12,6 @@ CompileFlags:
     - -Wvla
     - -Wdouble-promotion
     - -I.
+    - -I../src
+    - -I../generated
     - -isystem../vendor

@@ -144,49 +144,105 @@ auto harris_score(const GrayImage& img, int32_t x, int32_t y) -> int64_t {
 // Keeps a candidate only if its score beats its 8 neighbors. Ties are broken
 // by raster order: strictly greater than the 4 neighbors before it, at least
 // equal to the 4 after it, so exactly one of two equal neighbors survives.
-auto is_local_max(const int64_t* scores, uint32_t width, int32_t x, int32_t y) -> bool {
-  const auto* row = &scores[(uint64_t)y * width + x];
-  const auto s = row[0];
-  return s > row[-(int64_t)width - 1] && s > row[-(int64_t)width] && s > row[-(int64_t)width + 1] &&
-         s > row[-1] && s >= row[1] && s >= row[width - 1] && s >= row[width] && s >= row[width + 1];
+// `center` points into a score map whose rows are `width` long.
+auto is_local_max(const int64_t* center, uint32_t width) -> bool {
+  const auto s = center[0];
+  return s > center[-(int64_t)width - 1] && s > center[-(int64_t)width] && s > center[-(int64_t)width + 1] &&
+         s > center[-1] && s >= center[1] && s >= center[width - 1] && s >= center[width] && s >= center[width + 1];
 }
 
-// Returns up to kMaxKeypoints keypoints, sorted by (score desc, y asc, x asc).
-auto detect(const GrayImage& img) -> std::unique_ptr<KeypointList> {
+// FAST + Harris into a dense map: the Harris score of each FAST corner,
+// kNoScore everywhere else.
+auto score_map(const GrayImage& img) -> std::unique_ptr<int64_t[]> {
   const auto w = (int32_t)img.width, h = (int32_t)img.height;
   const auto n = (uint64_t)img.width * img.height;
-
-  // FAST + Harris into a dense score map.
   auto scores = std::make_unique_for_overwrite<int64_t[]>(n);
   std::fill_n(scores.get(), n, kNoScore);
   for (auto y = kBorder; y < h - kBorder; ++y)
     for (auto x = kBorder; x < w - kBorder; ++x)
       if (is_fast_corner(img, x, y)) scores[(uint64_t)y * img.width + x] = harris_score(img, x, y);
+  return scores;
+}
 
-  // Non-maximum suppression over positive (corner) scores, compacted into a
-  // list in raster order. kNoScore is negative, so it is skipped too.
+// Local maxima among positive (corner) scores, in raster order. kNoScore is
+// negative, so it is skipped too.
+auto local_maxima(const int64_t* scores, const GrayImage& img) -> std::unique_ptr<CandidateList> {
+  const auto w = (int32_t)img.width, h = (int32_t)img.height;
   auto candidates = make_list<CandidateList>();
   for (auto y = kBorder; y < h - kBorder; ++y) {
     for (auto x = kBorder; x < w - kBorder; ++x) {
-      const auto s = scores[(uint64_t)y * img.width + x];
-      if (s > 0 && is_local_max(scores.get(), img.width, x, y))
-        candidates->push(Keypoint{.x = x, .y = y, .score = s});
+      const auto* center = &scores[(uint64_t)y * img.width + x];
+      if (*center > 0 && is_local_max(center, img.width)) candidates->push(Keypoint{.x = x, .y = y, .score = *center});
     }
   }
+  return candidates;
+}
 
-  // Top-K by (score desc, y asc, x asc): a total order, so every version
-  // returns the same list whatever order compaction produced.
-  const auto k = std::min(candidates->len, kMaxKeypoints);
-  auto* first = candidates->data;
-  std::partial_sort(first, first + k, first + candidates->len, [](const Keypoint& p, const Keypoint& q) {
+// The kMaxKeypoints best candidates by (score desc, y asc, x asc): a total
+// order, so every version returns the same list whatever order compaction
+// produced. Reorders `candidates`.
+auto strongest(CandidateList& candidates) -> std::unique_ptr<KeypointList> {
+  const auto k = std::min(candidates.len, kMaxKeypoints);
+  auto* first = candidates.data;
+  std::partial_sort(first, first + k, first + candidates.len, [](const Keypoint& p, const Keypoint& q) {
     if (p.score != q.score) return p.score > q.score;
     if (p.y != q.y) return p.y < q.y;
     return p.x < q.x;
   });
-
   auto out = make_list<KeypointList>();
   std::copy_n(first, k, out->data);
   out->len = k;
+  return out;
+}
+
+// Returns up to kMaxKeypoints keypoints, sorted by (score desc, y asc, x asc).
+auto detect(const GrayImage& img) -> std::unique_ptr<KeypointList> {
+  const auto scores = score_map(img);
+  const auto candidates = local_maxima(scores.get(), img);
+  return strongest(*candidates);
+}
+
+// ---- Stage 3: description (ORB) -----------------------------------------------
+
+// Sector of the intensity centroid direction, in [0, kAngleBins). Bin k holds
+// directions from boundary k (inclusive) to boundary k+1 (exclusive). A flat
+// patch has no direction and gets bin 0.
+auto orientation_bin(const GrayImage& img, int32_t x, int32_t y) -> int32_t {
+  auto m10 = int64_t{0}, m01 = int64_t{0};
+  for (auto dy = -kPatchRadius; dy <= kPatchRadius; ++dy) {
+    for (auto dx = -kPatchRadius; dx <= kPatchRadius; ++dx) {
+      if (dx * dx + dy * dy > kPatchRadius * kPatchRadius) continue;
+      const auto v = at(img, x + dx, y + dy);
+      m10 += dx * v;
+      m01 += dy * v;
+    }
+  }
+
+  // Sign of the cross product boundary x m: >= 0 means m is at or past it.
+  const auto past = [&](int32_t k) {
+    const auto* b = kAngleBoundaries[k % kAngleBins];
+    return b[0] * m01 - b[1] * m10 >= 0;
+  };
+  for (auto k = int32_t{0}; k < kAngleBins; ++k)
+    if (past(k) && !past(k + 1)) return k;
+  return 0;
+}
+
+auto describe_one(const GrayImage& img, const Keypoint& kp) -> Descriptor {
+  const auto& pattern = kBriefPatterns[orientation_bin(img, kp.x, kp.y)];
+  auto d = Descriptor{};
+  for (auto i = int32_t{0}; i < kDescriptorBits; ++i) {
+    const auto* t = pattern[i];
+    if (at(img, kp.x + t[0], kp.y + t[1]) < at(img, kp.x + t[2], kp.y + t[3]))
+      d.bits[i / 32] |= uint32_t{1} << (i % 32);
+  }
+  return d;
+}
+
+// One descriptor per keypoint, in the same order. `img` is the blurred image.
+auto describe(const GrayImage& img, const KeypointList& keypoints) -> std::unique_ptr<DescriptorList> {
+  auto out = make_list<DescriptorList>();
+  for (auto i = uint32_t{0}; i < keypoints.len; ++i) out->push(describe_one(img, keypoints.data[i]));
   return out;
 }
 
@@ -215,8 +271,12 @@ auto side_by_side(const ImageView& a, const ImageView& b) -> OwnedImage {
 
 auto stitch_v0(ImageView images[2]) -> OwnedImage {
   const auto pre = std::array{preprocess(images[0]), preprocess(images[1])};
-  [[maybe_unused]] const auto keypoints = std::array{detect(pre[0].gray), detect(pre[1].gray)};
+  const auto keypoints = std::array{detect(pre[0].gray), detect(pre[1].gray)};
+  [[maybe_unused]] const auto descriptors = std::array{
+      describe(pre[0].blurred, *keypoints[0]),
+      describe(pre[1].blurred, *keypoints[1]),
+  };
 
-  // TODO: stages 3-6.
+  // TODO: stages 4-6.
   return side_by_side(images[0], images[1]);
 }

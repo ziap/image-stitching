@@ -1,6 +1,9 @@
 # Build output
 build/
 
+# Generated sources (created by build.sh)
+generated/
+
 # Stitched panoramas and other run outputs written outside build/
 *.out.png
 *.out.jpg

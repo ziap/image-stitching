@@ -69,6 +69,35 @@ inline constexpr auto kBorder = int32_t{32};
 inline constexpr auto kMaxCandidates = uint32_t{1} << 19;
 inline constexpr auto kMaxKeypoints = uint32_t{2000};
 
+// ---- Stage 3: description parameters (ORB) ---------------------------------
+// Both orientation and BRIEF tests run on the blurred image.
+
+// Orientation: intensity centroid (m10, m01) over the disc of this radius,
+// quantized to kAngleBins sectors of 12 degrees by integer cross products
+// against kAngleBoundaries (no atan2, so every version picks the same bin).
+inline constexpr auto kPatchRadius = int32_t{15};
+inline constexpr auto kAngleBins = int32_t{30};
+
+// Rotated BRIEF: bit i is set when I(p_i) < I(q_i), with the pair taken from
+// kBriefPatterns[bin]. Points lie within kPatchRadius of the keypoint.
+inline constexpr auto kDescriptorBits = int32_t{256};
+inline constexpr auto kDescriptorWords = kDescriptorBits / 32;
+
+// Seed for the BRIEF point pairs. build.sh runs tools/gen_brief_pattern.cpp
+// with it to produce generated/brief_pattern.h (kBriefPatterns and
+// kAngleBoundaries). Changing it changes every descriptor.
+inline constexpr uint64_t kBriefSeed[4] = {
+    0xadcb38503b2b8d12, 0x631a3907b784974b, 0x5bb76dbb5e5cd456, 0x5760363a8f38a396,
+};
+
+// The generator includes this file to read the parameters above, before the
+// header it produces exists.
+#ifndef GEN_BRIEF_PATTERN
+#include "brief_pattern.h"
+#endif
+
+static_assert(kPatchRadius + 1 < kBorder, "rotated pattern must stay inside the image");
+
 // ---- Shared containers ------------------------------------------------------
 
 // Fixed-capacity list. Large instances live on the heap behind a unique_ptr.
@@ -100,6 +129,13 @@ struct Keypoint {
 };
 
 using KeypointList = BoundedList<Keypoint, kMaxKeypoints>;
+
+struct Descriptor {
+  uint32_t bits[kDescriptorWords];  // bit i lives in bits[i / 32], position i % 32
+};
+
+// descriptors->data[i] describes keypoints->data[i].
+using DescriptorList = BoundedList<Descriptor, kMaxKeypoints>;
 
 // images[0] is the left image (A), images[1] is the right image (B),
 // which gets warped onto A's frame.
