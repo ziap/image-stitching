@@ -121,13 +121,15 @@ __global__ void exclusive_scan_kernel(uint32_t n, const uint32_t* values, uint32
   }
 }
 
-auto exclusive_scan(Probe& probe, uint32_t n, const uint32_t* values, uint32_t* offsets, uint32_t* scratch) -> void {
+// `name` tells profilers which step the scan belongs to.
+auto exclusive_scan(Probe& probe, const char* name, uint32_t n, const uint32_t* values, uint32_t* offsets,
+                    uint32_t* scratch) -> void {
   if (n == 0) {
-    clear(probe, "scan_clear", offsets, 1);
+    clear(probe, "scan_clear", offsets, 1);  // the total
     return;
   }
   clear(probe, "scan_clear", scratch, scan_scratch_size(n));
-  launch(probe, "exclusive_scan", exclusive_scan_kernel, scan_chunks(n), kScanThreads, n, values, offsets, scratch);
+  launch(probe, name, exclusive_scan_kernel, scan_chunks(n), kScanThreads, n, values, offsets, scratch);
 }
 
 // ---- Radix sort ---------------------------------------------------------------
@@ -165,7 +167,7 @@ auto sort_descending(Probe& probe, Sorter& s, uint32_t n, uint32_t key_bits) -> 
   if (n < 2) return;
   for (auto bit = uint32_t{0}; bit < key_bits; ++bit) {
     launch_per_item(probe, "sort_bit_flags", sort_bit_flags, n, s.keys.get(), bit, s.flags.get());
-    exclusive_scan(probe, n, s.flags.get(), s.offsets.get(), s.scratch.get());
+    exclusive_scan(probe, "sort_scan", n, s.flags.get(), s.offsets.get(), s.scratch.get());
     launch_per_item(probe, "sort_scatter", sort_scatter, n, s.keys.get(), s.indices.get(), s.flags.get(),
                     s.offsets.get(), s.other_keys.get(), s.other_indices.get());
     std::swap(s.keys, s.other_keys);
@@ -403,7 +405,7 @@ auto detect(Probe& probe, const DevicePyramid& pyramid, const Tables* tables) ->
     launch_per_item(probe, "fast_corners", fast_corners_kernel, n, img, tables, is_corner.get());
     launch_per_item(probe, "harris_scores", harris_scores_kernel, n, img, is_corner.get(), scores.get());
     launch_per_item(probe, "local_maxima", local_maxima_kernel, n, img.width, scores.get(), is_max.get());
-    exclusive_scan(probe, n, is_max.get(), offsets.get(), scratch.get());
+    exclusive_scan(probe, "candidate_scan", n, is_max.get(), offsets.get(), scratch.get());
     launch_per_item(probe, "gather_candidates", gather_candidates_kernel, n, is_max.get(), offsets.get(), scores.get(),
                     capacity, sorter.keys.get(), sorter.indices.get(), pixels.get());
 
