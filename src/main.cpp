@@ -16,18 +16,12 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <iterator>
 #include <limits>
 #include <string_view>
 
 #include "common.h"
 #include "print.h"
-#include "v0.h"
-
-static constexpr StitchFn kVersions[] = {
-    stitch_v0,
-};
-static constexpr auto kVersionCount = (int32_t)std::size(kVersions);
+#include "versions.h"
 
 [[noreturn]] static auto usage(std::string_view prog) -> void {
   println(stderr,

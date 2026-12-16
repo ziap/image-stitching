@@ -1,0 +1,463 @@
+// Panorama stitcher, CSC14120 Parallel Programming final project.
+// Profiler for V1: where its time goes, inside and outside the kernels.
+//
+// Authors: Bui Huy Giap, Tran Ly Nhat Hao
+// Sources and references:
+//   - NVIDIA. CUDA Runtime API reference, event management; NVTX 3.
+//   - CSC14120 final project brief (requirements.pdf): timing rules.
+
+//   build/profile_v1 <image_a> <image_b> [--runs N] [--csv PREFIX]
+//   nsys profile --trace=cuda,nvtx build/profile_v1 <image_a> <image_b> --nsys
+//
+// Includes v1.cu to run its pipeline with probes attached. Timers disturb what
+// they measure, so each question gets its own N runs (default 5):
+//   A. End to end: no probe; the CPU clock with the device idle at both ends.
+//   B. Stages: the device is synchronized at every stage boundary, so the CPU
+//      clock there is valid and no stage pays for another's queued work. A
+//      cudaEvent pair also gives the time between the same points on the GPU.
+//   C. Operations: a cudaEvent pair around each launch and copy, read back only
+//      after the run. Allocation and release are host calls, so the CPU clock
+//      times them; cudaFree may include a wait for queued kernels.
+// "Other" is B's wall time minus C's operations: launch overhead, waiting, and
+// for stages on the CPU the stage itself. B and C are different runs, so small
+// values, even slightly negative ones, are noise.
+//
+// --nsys makes one warm-up and one run with nothing but NVTX ranges: "run", and
+// one per stage inside it.
+// --csv writes PREFIX_summary.csv, PREFIX_stages.csv and PREFIX_ops.csv.
+
+#include <nvtx3/nvToolsExt.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <map>
+#include <string>
+#include <string_view>
+#include <tuple>
+
+#define STB_IMAGE_IMPLEMENTATION
+#include "image_io.h"
+#include "print.h"
+#include "../src/v1.cu"
+
+namespace {
+
+using clock = std::chrono::high_resolution_clock;
+
+constexpr auto kStageCount = (int32_t)Stage::kCount;
+
+struct StageInfo {
+  std::string_view id;
+  std::string_view name;
+  bool on_gpu;
+};
+
+// In Stage's order. Numbered as in profile_v0.
+constexpr auto kStages = std::array<StageInfo, kStageCount>{
+    StageInfo{"U", "Upload images", true},
+    StageInfo{"1", "Preprocess (gray + pyramid + blur, both images)", true},
+    StageInfo{"2", "Detect (FAST + Harris + NMS + top-K, all levels)", true},
+    StageInfo{"D", "Download features for the CPU stages", true},
+    StageInfo{"3", "Describe (orientation + rotated BRIEF)", false},
+    StageInfo{"4", "Match (Hamming, ratio test, cross-check)", false},
+    StageInfo{"5", "RANSAC homography", false},
+    StageInfo{"6a", "Warp setup (camera, canvas, tables)", false},
+    StageInfo{"6b", "Warp + blend", true},
+    StageInfo{"P", "Download panorama", true},
+    StageInfo{"F", "Free device memory", true},
+};
+
+constexpr auto kKindNames = std::array<std::string_view, 4>{"kernel", "copy", "alloc", "free"};
+
+auto ms_since(clock::time_point start) -> double {
+  return std::chrono::duration<double, std::milli>(clock::now() - start).count();
+}
+
+auto synchronize() -> void { check(cudaDeviceSynchronize(), "cudaDeviceSynchronize"); }
+
+auto elapsed_ms(cudaEvent_t start, cudaEvent_t end) -> double {
+  auto ms = 0.0f;
+  check(cudaEventElapsedTime(&ms, start, end), "cudaEventElapsedTime");
+  return (double)ms;
+}
+
+auto record(cudaEvent_t event) -> void { check(cudaEventRecord(event), "cudaEventRecord"); }
+
+// Events created up front, so creating them isn't timed.
+class EventPool {
+ public:
+  explicit EventPool(uint64_t count) : events_(count) {
+    for (auto& e : events_) check(cudaEventCreate(&e), "cudaEventCreate");
+  }
+  EventPool(const EventPool&) = delete;
+  auto operator=(const EventPool&) -> EventPool& = delete;
+  ~EventPool() {
+    for (auto e : events_) cudaEventDestroy(e);
+  }
+
+  auto next() -> cudaEvent_t {
+    if (used_ == events_.size()) {
+      println(stderr, "event pool of {} is too small", events_.size());
+      std::exit(1);
+    }
+    return events_[used_++];
+  }
+  auto reset() -> void { used_ = 0; }
+
+ private:
+  std::vector<cudaEvent_t> events_;
+  uint64_t used_ = 0;
+};
+
+// ---- Pass B -------------------------------------------------------------------
+
+struct StageTimes {
+  std::array<double, kStageCount> wall{};
+  std::array<double, kStageCount> gpu{};
+};
+
+class StageProbe final : public Probe {
+ public:
+  auto begin_stage(Stage stage) -> void override {
+    end_stages();
+    current_ = (int32_t)stage;
+    start_ = events_.next();
+    end_ = events_.next();
+    start_time_ = clock::now();  // the device is idle: end_stages or run_stages synchronized
+    record(start_);
+  }
+  auto end_stages() -> void override {
+    if (current_ < 0) return;
+    record(end_);
+    synchronize();
+    times_.wall[current_] += ms_since(start_time_);
+    times_.gpu[current_] += elapsed_ms(start_, end_);
+    current_ = -1;
+  }
+  auto take() -> StageTimes {
+    events_.reset();
+    return std::exchange(times_, {});
+  }
+
+ private:
+  EventPool events_{2 * kStageCount};
+  StageTimes times_;
+  int32_t current_ = -1;
+  cudaEvent_t start_, end_;
+  clock::time_point start_time_;
+};
+
+// ---- Pass C -------------------------------------------------------------------
+
+struct OpKey {
+  int32_t stage;
+  OpKind kind;
+  std::string name;
+  auto operator<=>(const OpKey&) const = default;
+};
+
+struct OpTotal {
+  uint64_t count = 0;
+  uint64_t bytes = 0;
+  double ms = 0;
+};
+
+// Counts timed operations, to size the event pool.
+struct CountingProbe final : Probe {
+  uint64_t events = 0;
+  auto begin_op(OpKind, const char*, uint64_t) -> void override { events += 2; }
+};
+
+class OpProbe final : public Probe {
+ public:
+  explicit OpProbe(uint64_t events) : events_(events) { ops_.reserve(events / 2); }
+
+  auto begin_stage(Stage stage) -> void override { stage_ = (int32_t)stage; }
+  auto begin_op(OpKind kind, const char* name, uint64_t bytes) -> void override {
+    ops_.push_back(Op{.stage = stage_, .kind = kind, .name = name, .bytes = bytes});
+    auto& op = ops_.back();
+    if (kind == OpKind::kAlloc) peak_ = std::max(peak_, allocated_ += bytes);
+    if (kind == OpKind::kFree) allocated_ -= bytes;
+    if (on_host(kind)) {
+      start_time_ = clock::now();
+    } else {
+      op.start = events_.next();
+      op.end = events_.next();
+      record(op.start);
+    }
+  }
+  auto end_op() -> void override {
+    auto& op = ops_.back();
+    if (on_host(op.kind)) {
+      op.ms = ms_since(start_time_);
+    } else {
+      record(op.end);
+    }
+  }
+
+  // Reads the events of one finished run and adds it to the totals.
+  auto finish_run() -> void {
+    synchronize();
+    for (const auto& op : ops_) {
+      auto& total = totals_[OpKey{.stage = op.stage, .kind = op.kind, .name = op.name}];
+      ++total.count;
+      total.bytes += op.bytes;
+      total.ms += on_host(op.kind) ? op.ms : elapsed_ms(op.start, op.end);
+    }
+    ops_.clear();
+    events_.reset();
+  }
+  auto totals() const -> const std::map<OpKey, OpTotal>& { return totals_; }
+  auto peak_bytes() const -> uint64_t { return peak_; }
+
+ private:
+  struct Op {
+    int32_t stage;
+    OpKind kind;
+    const char* name;
+    uint64_t bytes;
+    cudaEvent_t start{}, end{};
+    double ms = 0;
+  };
+  static auto on_host(OpKind kind) -> bool { return kind == OpKind::kAlloc || kind == OpKind::kFree; }
+
+  EventPool events_;
+  std::vector<Op> ops_;
+  std::map<OpKey, OpTotal> totals_;
+  int32_t stage_ = 0;
+  uint64_t allocated_ = 0, peak_ = 0;
+  clock::time_point start_time_;
+};
+
+// ---- nsys ---------------------------------------------------------------------
+
+class NvtxProbe final : public Probe {
+ public:
+  auto begin_stage(Stage stage) -> void override {
+    end_stages();
+    const auto& info = kStages[(int32_t)stage];
+    nvtxRangePushA((std::string("stage ") + std::string(info.id) + " " + std::string(info.name)).c_str());
+    open_ = true;
+  }
+  auto end_stages() -> void override {
+    if (open_) nvtxRangePop();
+    open_ = false;
+  }
+
+ private:
+  bool open_ = false;
+};
+
+// ---- Report -------------------------------------------------------------------
+
+struct Report {
+  std::string gpu;
+  uint32_t width, height;  // of image A
+  uint32_t out_width, out_height;
+  int32_t runs;
+  double end_to_end_avg, end_to_end_min;
+  std::array<double, kStageCount> wall_avg, wall_min, gpu_avg;
+  std::map<OpKey, OpTotal> ops;  // totals over all runs
+  uint64_t peak_bytes;
+
+  // Average per run over one stage (or all, for stage < 0) and kind.
+  auto op_ms(int32_t stage, OpKind kind) const -> double {
+    auto ms = 0.0;
+    for (const auto& [key, total] : ops)
+      if ((stage < 0 || key.stage == stage) && key.kind == kind) ms += total.ms;
+    return ms / runs;
+  }
+  auto op_count(OpKind kind) const -> uint64_t {
+    auto count = uint64_t{0};
+    for (const auto& [key, total] : ops) count += key.kind == kind ? total.count : 0;
+    return count / runs;
+  }
+  auto copied_bytes() const -> uint64_t {
+    auto bytes = uint64_t{0};
+    for (const auto& [key, total] : ops) bytes += key.kind == OpKind::kCopy ? total.bytes : 0;
+    return bytes / runs;
+  }
+  auto wall_total() const -> double {
+    auto ms = 0.0;
+    for (const auto w : wall_avg) ms += w;
+    return ms;
+  }
+};
+
+constexpr auto kMB = 1e6;
+
+auto print_report(const Report& r) -> void {
+  println(stdout, "V1 profile on {}: {}x{} pair -> {}x{}, average of {} runs per pass after 1 warm-up", r.gpu, r.width,
+          r.height, r.out_width, r.out_height, r.runs);
+  println(stdout, "");
+  // Same row format as profile_v0.
+  println(stdout, "| Stage | Avg (ms) | Min (ms) | Share |");
+  println(stdout, "|---|---:|---:|---:|");
+  const auto total = r.wall_total();
+  for (auto s = int32_t{0}; s < kStageCount; ++s)
+    println(stdout, "| {} {}{} | {:.2f} | {:.2f} | {:.1f}% |", kStages[s].id, kStages[s].name,
+            kStages[s].on_gpu ? " *" : "", r.wall_avg[s], r.wall_min[s], 100 * r.wall_avg[s] / total);
+  println(stdout, "* on the GPU; wall time, device synchronized at both ends");
+  println(stdout, "");
+  println(stdout, "| Stage | Wall (ms) | GPU events (ms) | Kernels (ms) | Copies (ms) | Alloc + free (ms) | Other (ms) |");
+  println(stdout, "|---|---:|---:|---:|---:|---:|---:|");
+  for (auto s = int32_t{0}; s < kStageCount; ++s) {
+    const auto kernels = r.op_ms(s, OpKind::kKernel), copies = r.op_ms(s, OpKind::kCopy);
+    const auto memory = r.op_ms(s, OpKind::kAlloc) + r.op_ms(s, OpKind::kFree);
+    println(stdout, "| {} | {:.3f} | {:.3f} | {:.3f} | {:.3f} | {:.3f} | {:.3f} |", kStages[s].id, r.wall_avg[s],
+            r.gpu_avg[s], kernels, copies, memory, r.wall_avg[s] - kernels - copies - memory);
+  }
+  println(stdout, "");
+  println(stdout, "End to end, no probes: avg {:.2f} ms, min {:.2f} ms (stages above add up to {:.2f} ms)", r.end_to_end_avg,
+          r.end_to_end_min, total);
+  println(stdout, "Kernels {:.2f} ms in {} launches; copies {:.2f} ms, {:.1f} MB in {}; alloc + free {:.2f} ms, {} allocations",
+          r.op_ms(-1, OpKind::kKernel), r.op_count(OpKind::kKernel), r.op_ms(-1, OpKind::kCopy),
+          (double)r.copied_bytes() / kMB, r.op_count(OpKind::kCopy),
+          r.op_ms(-1, OpKind::kAlloc) + r.op_ms(-1, OpKind::kFree), r.op_count(OpKind::kAlloc));
+  println(stdout, "Peak device memory allocated: {:.1f} MB", (double)r.peak_bytes / kMB);
+  println(stdout, "");
+
+  auto sorted = std::vector<std::pair<OpKey, OpTotal>>(r.ops.begin(), r.ops.end());
+  std::sort(sorted.begin(), sorted.end(), [](const auto& p, const auto& q) { return p.second.ms > q.second.ms; });
+  println(stdout, "| Operation | Kind | Stage | Calls | Total (ms) | Each (us) |");
+  println(stdout, "|---|---|---|---:|---:|---:|");
+  for (const auto& [key, op] : sorted)
+    println(stdout, "| {} | {} | {} | {} | {:.3f} | {:.1f} |", key.name, kKindNames[(int32_t)key.kind],
+            kStages[key.stage].id, op.count / r.runs, op.ms / r.runs, 1000 * op.ms / (double)op.count);
+}
+
+auto open_csv(const std::string& path) -> std::FILE* {
+  auto* f = std::fopen(path.c_str(), "w");
+  if (!f) {
+    println(stderr, "cannot write {}", path);
+    std::exit(1);
+  }
+  return f;
+}
+
+auto write_csv(const Report& r, const std::string& prefix) -> void {
+  auto* f = open_csv(prefix + "_summary.csv");
+  println(f, "gpu,width,height,out_width,out_height,runs,end_to_end_avg_ms,end_to_end_min_ms,stages_ms,kernel_ms,copy_ms,"
+             "alloc_ms,free_ms,launches,copies,copied_bytes,allocations,peak_bytes");
+  println(f, "\"{}\",{},{},{},{},{},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{},{},{},{},{}", r.gpu, r.width, r.height,
+          r.out_width, r.out_height, r.runs, r.end_to_end_avg, r.end_to_end_min, r.wall_total(),
+          r.op_ms(-1, OpKind::kKernel), r.op_ms(-1, OpKind::kCopy), r.op_ms(-1, OpKind::kAlloc), r.op_ms(-1, OpKind::kFree),
+          r.op_count(OpKind::kKernel), r.op_count(OpKind::kCopy), r.copied_bytes(), r.op_count(OpKind::kAlloc), r.peak_bytes);
+  std::fclose(f);
+
+  f = open_csv(prefix + "_stages.csv");
+  println(f, "stage,name,on_gpu,wall_avg_ms,wall_min_ms,gpu_event_ms,kernel_ms,copy_ms,alloc_ms,free_ms");
+  for (auto s = int32_t{0}; s < kStageCount; ++s)
+    println(f, "{},\"{}\",{},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f}", kStages[s].id, kStages[s].name,
+            kStages[s].on_gpu ? 1 : 0, r.wall_avg[s], r.wall_min[s], r.gpu_avg[s], r.op_ms(s, OpKind::kKernel),
+            r.op_ms(s, OpKind::kCopy), r.op_ms(s, OpKind::kAlloc), r.op_ms(s, OpKind::kFree));
+  std::fclose(f);
+
+  f = open_csv(prefix + "_ops.csv");
+  println(f, "stage,kind,name,calls,total_ms,bytes");
+  for (const auto& [key, op] : r.ops)
+    println(f, "{},{},{},{},{:.4f},{}", kStages[key.stage].id, kKindNames[(int32_t)key.kind], key.name, op.count / r.runs,
+            op.ms / r.runs, op.bytes / r.runs);
+  std::fclose(f);
+}
+
+auto gpu_name() -> std::string {
+  auto props = cudaDeviceProp{};
+  check(cudaGetDeviceProperties(&props, 0), "cudaGetDeviceProperties");
+  return props.name;
+}
+
+auto measure(ImageView images[2], const OwnedImage& panorama, int32_t runs) -> Report {
+  auto r = Report{.gpu = gpu_name(), .width = images[0].width, .height = images[0].height, .out_width = panorama.width,
+                  .out_height = panorama.height, .runs = runs, .end_to_end_avg = 0,
+                  .end_to_end_min = std::numeric_limits<double>::infinity(), .wall_avg = {}, .wall_min = {}, .gpu_avg = {},
+                  .ops = {}, .peak_bytes = 0};
+  // Pass A.
+  for (auto i = int32_t{0}; i < runs; ++i) {
+    synchronize();
+    const auto start = clock::now();
+    const auto result = stitch_v1(images);
+    synchronize();
+    const auto ms = ms_since(start);
+    r.end_to_end_avg += ms / runs;
+    r.end_to_end_min = std::min(r.end_to_end_min, ms);
+  }
+  // Pass B.
+  r.wall_min.fill(std::numeric_limits<double>::infinity());
+  auto stage_probe = StageProbe{};
+  for (auto i = int32_t{0}; i < runs; ++i) {
+    synchronize();
+    const auto result = stitch(images, stage_probe);
+    const auto times = stage_probe.take();
+    for (auto s = int32_t{0}; s < kStageCount; ++s) {
+      r.wall_avg[s] += times.wall[s] / runs;
+      r.wall_min[s] = std::min(r.wall_min[s], times.wall[s]);
+      r.gpu_avg[s] += times.gpu[s] / runs;
+    }
+  }
+  // Pass C.
+  auto counter = CountingProbe{};
+  stitch(images, counter);
+  auto op_probe = OpProbe(counter.events);
+  for (auto i = int32_t{0}; i < runs; ++i) {
+    synchronize();
+    const auto result = stitch(images, op_probe);
+    op_probe.finish_run();
+  }
+  r.ops = op_probe.totals();
+  r.peak_bytes = op_probe.peak_bytes();
+  return r;
+}
+
+[[noreturn]] auto usage(std::string_view prog) -> void {
+  println(stderr, "usage: {} <image_a> <image_b> [--runs N] [--csv PREFIX] [--nsys]", prog);
+  std::exit(1);
+}
+
+}  // namespace
+
+auto main(int argc, char** argv) -> int {
+  auto paths = std::array<const char*, 2>{};
+  auto npaths = int32_t{0};
+  auto runs = int32_t{5};
+  auto csv = std::string{};
+  auto nsys = false;
+  for (auto i = int{1}; i < argc; ++i) {
+    const auto arg = std::string_view{argv[i]};
+    if (arg == "--runs" && i + 1 < argc) {
+      runs = std::atoi(argv[++i]);
+    } else if (arg == "--csv" && i + 1 < argc) {
+      csv = argv[++i];
+    } else if (arg == "--nsys") {
+      nsys = true;
+    } else if (!arg.starts_with('-') && npaths < 2) {
+      paths[npaths++] = argv[i];
+    } else {
+      usage(argv[0]);
+    }
+  }
+  if (npaths != 2 || runs < 1) usage(argv[0]);
+  auto images = std::array{load_image(paths[0]), load_image(paths[1])};
+
+  // Warm-up, excluded from timing: creates the CUDA context and loads kernels.
+  const auto panorama = stitch_v1(images.data());
+  if (!panorama) {
+    println(stderr, "no panorama for this pair; nothing to profile");
+    return 1;
+  }
+
+  if (nsys) {
+    synchronize();
+    nvtxRangePushA("run");
+    auto probe = NvtxProbe{};
+    const auto result = stitch(images.data(), probe);
+    synchronize();
+    nvtxRangePop();
+  } else {
+    const auto report = measure(images.data(), *panorama, runs);
+    print_report(report);
+    if (!csv.empty()) write_csv(report, csv);
+  }
+  for (auto& image : images) stbi_image_free(image.buffer);
+  return 0;
+}

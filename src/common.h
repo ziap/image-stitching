@@ -21,6 +21,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -112,6 +113,15 @@ inline constexpr int32_t kFastCircle[16][2] = {
 // (corners, not edges or flat regions) become keypoints.
 inline constexpr auto kHarrisRadius = int32_t{3};
 inline constexpr auto kHarrisKInv = int64_t{25};
+// Bits in the largest score: a Sobel gradient is at most 4 * 255, so A and B are
+// at most (2r+1)^2 (4 * 255)^2 each, and the score at most kHarrisKInv * A * B.
+// A radix sort of positive scores needs no more passes than this.
+inline constexpr auto kScoreBits = [] {
+  const auto side = uint64_t{2 * kHarrisRadius + 1};
+  const auto max_sum = side * side * (4 * 255) * (4 * 255);
+  return (uint32_t)std::bit_width((uint64_t)kHarrisKInv * max_sum * max_sum);
+}();
+static_assert(kScoreBits == 56);
 
 // No keypoint closer than this to the image edge, so every later window
 // (Harris, orientation circle, rotated BRIEF pattern) stays inside the image.

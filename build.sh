@@ -23,12 +23,40 @@ mkdir -p build generated
 $CXX $CXXFLAGS -Isrc -o build/gen_brief_pattern tools/gen_brief_pattern.cpp
 build/gen_brief_pattern generated/brief_pattern.h
 
-SRCS="$(ls src/*.cpp)"
+# GPU versions (src/*.cu), only where nvcc is available; without it the programs
+# have V0 alone. -fmad=false: fused multiply-add rounds once instead of twice, so
+# results would differ from V0's. --expt-relaxed-constexpr: lets kernels call
+# constexpr functions such as std::array's operator[].
+LINK="$CXX"
+CUDA_OBJS=""
+if command -v "${NVCC:=nvcc}" >/dev/null; then
+  NVCCFLAGS="-std=c++20 -O3 -arch=sm_75 -fmad=false --expt-relaxed-constexpr -Xcompiler=-mpopcnt,-Wall,-Wextra"
+  for f in src/*.cu; do
+    o="build/$(basename "$f" .cu).o"
+    $NVCC $NVCCFLAGS $INCLUDES -c -o "$o" "$f"
+    CUDA_OBJS="$CUDA_OBJS $o"
+  done
+  CXXFLAGS="$CXXFLAGS -DSTITCH_CUDA"
+  LINK="$NVCC"
+else
+  echo "nvcc not found: building V0 only"
+fi
 
-$CXX $CXXFLAGS $INCLUDES -o build/stitch $SRCS
+$CXX $CXXFLAGS $INCLUDES -c -o build/main.o src/main.cpp
+$CXX $CXXFLAGS $INCLUDES -c -o build/v0.o src/v0.cpp
+$LINK -o build/stitch build/main.o build/v0.o $CUDA_OBJS
+
+# Compare every version with V0: build/verify <image_a> <image_b>
+$CXX $CXXFLAGS $INCLUDES -c -o build/verify.o tools/verify.cpp
+$LINK -o build/verify build/verify.o build/v0.o $CUDA_OBJS
 
 # README illustrations: build/render_stages <image_a> <image_b> <output_dir>
 $CXX $CXXFLAGS $INCLUDES -o build/render_stages tools/render_stages.cpp
 
 # Per-stage V0 timing: build/profile_v0 <image_a> <image_b> [--runs N] [--plan 1,2,3,4,5,6b]
 $CXX $CXXFLAGS $INCLUDES -o build/profile_v0 tools/profile_v0.cpp
+
+# Per-stage and per-kernel V1 timing: build/profile_v1 <image_a> <image_b> [--runs N] [--csv PREFIX] [--nsys]
+if [ -n "$CUDA_OBJS" ]; then
+  $NVCC $NVCCFLAGS $INCLUDES -o build/profile_v1 tools/profile_v1.cu
+fi

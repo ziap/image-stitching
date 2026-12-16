@@ -16,7 +16,7 @@ version of the program implements the same methods with the same parameters
 | Version | Status |
 |---|---|
 | V0, sequential C++ (reference) | done |
-| V1, basic CUDA | planned |
+| V1, basic CUDA | stages 1, 2 and 6b on the GPU; 3 to 5 still on the CPU |
 | V2+, optimized CUDA | planned |
 
 ## Walkthrough on the indoor pair
@@ -148,17 +148,17 @@ Requirements:
 - Linux.
 - `clang++` 16+ or `g++` 13+ (C++20, including `<format>`).
 - No other dependencies: stb_image and stb_image_write are vendored in `vendor/`.
-- CUDA isn't needed yet; it will be once V1 lands.
+- For the GPU versions: an NVIDIA GPU (Turing or newer, so at least a T4) and `nvcc` from CUDA 12 or newer. Without `nvcc`, `build.sh` builds V0 only. Set `NVCC` if it isn't on the `PATH`.
 
 ```sh
 ./build.sh              # c++ by default (g++ on Ubuntu and Colab)
 CXX=clang++ ./build.sh  # or clang++
 ```
 
-`build.sh` does three things, in order:
+`build.sh` does this, in order:
 1. Compiles and runs `tools/gen_brief_pattern.cpp`, which writes `generated/brief_pattern.h`.
-2. Builds `build/stitch`.
-3. Builds `build/render_stages`.
+2. Builds `build/stitch` and `build/verify`, with the CUDA versions if there's an `nvcc`.
+3. Builds `build/render_stages`, `build/profile_v0` and, with `nvcc`, `build/profile_v1`.
 
 ## Running
 
@@ -198,6 +198,30 @@ Run it once per resolution:
 for sz in small medium large; do ./build/profile_v0 test-images/$sz/img5.jpg test-images/$sz/img6.jpg; done
 ```
 
+## V1: basic CUDA
+
+One kernel per step, one thread per pixel or candidate, everything in global memory. It covers the three stages that take 94–98% of V0's time: preprocessing, detection, and warp + blend. Description, matching and RANSAC still run V0's CPU code ([`src/cpu_stages.h`](src/cpu_stages.h)), so V1 copies the keypoints and the blurred pyramid back to the host. Whether they move to the GPU next depends on their share of V1's time.
+
+- **Prefix sum:** a single launch. Each block scans a 2048-element chunk in shared memory, publishes its sum, then looks back over earlier chunks for the sum of everything before it (decoupled look-back). Blocks take their chunk from an atomic counter, so the chunks they wait for have always started.
+- **Collecting keypoints:** local maxima are flagged, the prefix sum turns flags into output positions, and each flagged pixel writes itself there. The list comes out in raster order.
+- **Top-K:** a binary radix sort, one bit per pass. The prefix sum of a bit's flags gives every key's new position: keys with the bit set go first. The sort is stable and its input is in raster order, so sorting by score alone reproduces V0's (score, y, x) order. 56 passes cover the largest possible score.
+- **Same result as V0, byte for byte:** stages 1 and 2 are integer. Warping runs the same source as V0 ([`src/geometry.h`](src/geometry.h)), compiled with `-fmad=false`.
+
+```sh
+./build/verify <image_a> <image_b>   # compares every version with V0
+```
+
+### Profiling V1
+
+```sh
+./build/profile_v1 <image_a> <image_b> [--runs N] [--csv PREFIX]
+nsys profile --trace=cuda,nvtx -o v1 ./build/profile_v1 <image_a> <image_b> --nsys
+```
+
+It reports time per stage, per kernel, for copies and for allocation. Timers disturb what they measure, so end-to-end, per-stage and per-kernel times come from separate runs; the header of [`tools/profile_v1.cu`](tools/profile_v1.cu) has the details.
+
+[`notebooks/profile.ipynb`](notebooks/profile.ipynb) does it all on Colab: builds, verifies, profiles V0 and V1 on the team's photos, and packs the results into `profile_report.zip`.
+
 ## Results so far (V0)
 
 The indoor pair, end to end. Single thread, AMD Ryzen 5 5600G, clang 21,
@@ -225,9 +249,14 @@ indoor), each at 1280×720, 1920×1080 and 3840×2160. Pairs are `img1`+`img2`,
 src/common.h          shared types and every algorithm parameter
 src/geometry.h        homography, projection and blending math shared by every version
 src/rng.h             seeded generator shared by the app and the tools
+src/cpu_stages.h      stages 3 to 5 on the CPU, used by V0 and V1
+src/cuda_util.h       CUDA buffers, copies, launches and profiling hooks
 src/v0.{h,cpp}        V0: sequential reference implementation
+src/v1.{h,cu}         V1: basic CUDA
+src/versions.h        table of every version
 src/main.cpp          command line, image I/O, version dispatch, timing
-tools/                BRIEF pattern generator, README stage renderer
+tools/                BRIEF pattern generator, README stage renderer, verifier, profilers
+notebooks/            Colab profiling notebook
 generated/            build output: brief_pattern.h (gitignored)
 vendor/               stb_image, stb_image_write (pinned)
 test-images/          test pairs, sources, README illustrations
@@ -245,5 +274,8 @@ test-images/          test pairs, sources, README illustrations
 - G. Golub, C. Van Loan. *Matrix Computations*, 4th ed., §5.3. (Householder QR; the same scheme as mpmath's `linalg.householder`)
 - H.-Y. Shum, R. Szeliski. *Construction of panoramic image mosaics with global and local alignment.* IJCV 2000. (focal length from a homography)
 - R. Szeliski. *Computer Vision: Algorithms and Applications*, 2nd ed., 2022.
+- D. Merrill, M. Garland. *Single-pass parallel prefix scan with decoupled look-back.* NVIDIA NVR-2016-002, 2016.
+- W. D. Hillis, G. L. Steele. *Data parallel algorithms.* CACM 1986. (scan within a block)
+- G. Blelloch. *Prefix sums and their applications.* CMU-CS-90-190, 1990. (compaction, radix sort split)
 - OpenCV, `cv::detail::focalsFromHomography` and `cv::Stitcher`, used for comparison.
 - S. Barrett, [stb](https://github.com/nothings/stb) image libraries (public domain).

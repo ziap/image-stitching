@@ -21,7 +21,11 @@ CUDA panorama stitcher (course project, see `requirements.pdf`). Build with `./b
 
 - `src/common.h`: shared types (`Image<Storage>`, `ImageView`, `OwnedImage`, `GrayImage`, `StitchFn`) and every algorithm parameter.
 - `src/geometry.h`: the floating-point part of stages 5 and 6, shared by every version so their results match bit for bit. `STITCH_HD` functions also run in CUDA kernels: only `+ - * /` and `sqrt` there, never `hypot`, `sin`, `pow`... Stages 1-4 are integer and each version has its own.
-- Each version `vN` lives in `src/vN.{h,cpp}` (or `.cu`) and exposes exactly `auto stitch_vN(ImageView images[2]) -> std::optional<OwnedImage>` (empty when no panorama can be made). Register it in `kVersions` in `src/main.cpp`.
+- Each version `vN` lives in `src/vN.{h,cpp}` (or `.cu`) and exposes exactly `auto stitch_vN(ImageView images[2]) -> std::optional<OwnedImage>` (empty when no panorama can be made). Register it in `kVersions` in `src/versions.h`.
+- `src/cpu_stages.h`: stages 3 to 5 on the CPU, used by V0 and by any version that hasn't moved them to the GPU.
+- `src/cuda_util.h`: every CUDA allocation, copy and launch goes through its helpers, which report to a `Probe`; otherwise profilers miss it. Kernels are declared `__global__ void` (no trailing return type).
+- `tools/verify.cpp` compares every version with V0. Run it on every pair after changing any version.
+- `tools/profile_v1.cu` includes `src/v1.cu`. `notebooks/profile.ipynb` parses its CSV files and `profile_v0`'s table, so change them together.
 - `vendor/` holds stb headers, pinned to commit `c16853e` (newer master breaks `stbi_write_*`). Don't update them from master. They are included with `-isystem`, so don't fix their warnings.
 - `generated/brief_pattern.h` (gitignored) is written on every build by `tools/gen_brief_pattern.cpp`, which `build.sh` compiles and runs. Its output depends only on `kBriefSeed` in `common.h`; never edit it by hand.
 - `src/rng.h` (`Generator`) is the one seeded RNG for the app and tools. Anything random (pattern, RANSAC sampling) draws from it with a seed in `common.h`, never from `rand()` or `<random>`.
