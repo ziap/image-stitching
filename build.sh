@@ -50,7 +50,7 @@ $LINK -o build/stitch build/main.o build/v0.o $CUDA_OBJS
 $CXX $CXXFLAGS $INCLUDES -c -o build/verify.o tools/verify.cpp
 $LINK -o build/verify build/verify.o build/v0.o $CUDA_OBJS
 
-# README illustrations: build/render_stages <image_a> <image_b> <output_dir>
+# Stage illustrations for the report: build/render_stages <image_a> <image_b> <output_dir>
 $CXX $CXXFLAGS $INCLUDES -o build/render_stages tools/render_stages.cpp
 
 # Per-stage V0 timing: build/profile_v0 <image_a> <image_b> [--runs N] [--plan 1,2,3,4,5,6b]

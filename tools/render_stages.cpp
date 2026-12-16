@@ -1,11 +1,11 @@
 // Panorama stitcher, CSC14120 Parallel Programming final project.
-// README stage illustrations.
+// Stage illustrations for the report.
 //
 // Authors: Bui Huy Giap
 // Sources and references:
 //   - S. Barrett. stb_image / stb_image_write, https://github.com/nothings/stb (public domain).
 
-// Renders one illustration per pipeline stage for README.md, using V0's own
+// Renders one illustration per pipeline stage for the report, using V0's own
 // stage functions (it includes v0.cpp to reach them).
 //   build/render_stages <image_a> <image_b> <output_dir>
 
