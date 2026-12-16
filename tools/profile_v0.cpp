@@ -90,7 +90,7 @@ auto run_stages(ImageView images[2]) -> Run {
 
   // Same choice as stitch_v0: cylindrical when the camera is recovered,
   // planar otherwise.
-  auto cylindrical = std::optional<CylindricalMapping>{};
+  auto cylindrical = std::optional<Cylinder>{};
   auto planar = std::optional<PlanarMapping>{};
   timed(ms, kSetup, [&] {
     if (const auto camera = camera_from_homography(homography->h, a, b)) cylindrical = cylindrical_mapping(a, b, homography->h, camera->f);
@@ -100,7 +100,7 @@ auto run_stages(ImageView images[2]) -> Run {
   if (!cylindrical && !planar) return run;
 
   const auto panorama = timed(ms, kWarp, [&] {
-    return cylindrical ? warp_blend(a, b, *cylindrical) : warp_blend(a, b, *planar);
+    return cylindrical ? warp_blend(a, b, cylindrical->mapping) : warp_blend(a, b, *planar);
   });
   run.width = panorama.width;
   run.height = panorama.height;

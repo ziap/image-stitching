@@ -14,12 +14,13 @@ CUDA panorama stitcher (course project, see `requirements.pdf`). Build with `./b
 - Compute buffer offsets in `uint64_t` to avoid 32-bit overflow on 4K images.
 - Cast primitives C-style, `(T)x`, not `T(x)` or `T{x}`. Typed literals stay `T{0}`.
 - Cast only when an implicit conversion isn't enough: to set an `auto` variable's type, to widen before arithmetic that could overflow, in braced initializers (narrowing is an error), or to avoid a warning such as signed/unsigned comparison.
-- Internal helpers go in an anonymous namespace; headers expose only the public entry point.
+- Internal helpers go in an anonymous namespace; headers expose only the public entry point (`geometry.h` is the exception: shared `inline` functions).
 - Code must compile without warnings under `build.sh` flags with both `clang++` and `g++`.
 
 ## Project structure
 
 - `src/common.h`: shared types (`Image<Storage>`, `ImageView`, `OwnedImage`, `GrayImage`, `StitchFn`) and every algorithm parameter.
+- `src/geometry.h`: the floating-point part of stages 5 and 6, shared by every version so their results match bit for bit. `STITCH_HD` functions also run in CUDA kernels: only `+ - * /` and `sqrt` there, never `hypot`, `sin`, `pow`... Stages 1-4 are integer and each version has its own.
 - Each version `vN` lives in `src/vN.{h,cpp}` (or `.cu`) and exposes exactly `auto stitch_vN(ImageView images[2]) -> std::optional<OwnedImage>` (empty when no panorama can be made). Register it in `kVersions` in `src/main.cpp`.
 - `vendor/` holds stb headers, pinned to commit `c16853e` (newer master breaks `stbi_write_*`). Don't update them from master. They are included with `-isystem`, so don't fix their warnings.
 - `generated/brief_pattern.h` (gitignored) is written on every build by `tools/gen_brief_pattern.cpp`, which `build.sh` compiles and runs. Its output depends only on `kBriefSeed` in `common.h`; never edit it by hand.

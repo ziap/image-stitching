@@ -333,7 +333,7 @@ auto main(int argc, char** argv) -> int {
     return 1;
   }
   if (!planar) println(stderr, "the planar canvas would exceed {}x the image area; skipping the planar figures", kMaxCanvasScale);
-  figure_projections(figures, planar, *cylindrical);
+  figure_projections(figures, planar, cylindrical->mapping);
 
   println(stdout, "keypoints {} / {}, matches {}, inliers {}, f {:.1f} px", keypoints[0]->len, keypoints[1]->len,
           matches->len, ransac_result->inliers, camera->f);

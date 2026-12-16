@@ -223,6 +223,7 @@ indoor), each at 1280×720, 1920×1080 and 3840×2160. Pairs are `img1`+`img2`,
 
 ```
 src/common.h          shared types and every algorithm parameter
+src/geometry.h        homography, projection and blending math shared by every version
 src/rng.h             seeded generator shared by the app and the tools
 src/v0.{h,cpp}        V0: sequential reference implementation
 src/main.cpp          command line, image I/O, version dispatch, timing
