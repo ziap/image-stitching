@@ -56,7 +56,9 @@ $CXX $CXXFLAGS $INCLUDES -o build/render_stages tools/render_stages.cpp
 # Per-stage V0 timing: build/profile_v0 <image_a> <image_b> [--runs N] [--plan 1,2,3,4,5,6b]
 $CXX $CXXFLAGS $INCLUDES -o build/profile_v0 tools/profile_v0.cpp
 
-# Per-stage and per-kernel V1 timing: build/profile_v1 <image_a> <image_b> [--runs N] [--csv PREFIX] [--nsys]
+# Per-stage and per-kernel timing of the GPU versions:
+# build/profile_gpu <image_a> <image_b> --version N [--runs N] [--csv PREFIX] [--nsys]
 if [ -n "$CUDA_OBJS" ]; then
-  $NVCC $NVCCFLAGS $INCLUDES -o build/profile_v1 tools/profile_v1.cu
+  $NVCC $NVCCFLAGS -DSTITCH_CUDA $INCLUDES -c -o build/profile_gpu.o tools/profile_gpu.cu
+  $LINK -o build/profile_gpu build/profile_gpu.o build/v0.o $CUDA_OBJS
 fi

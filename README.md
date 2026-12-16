@@ -17,7 +17,8 @@ version of the program implements the same methods with the same parameters
 |---|---|
 | V0, sequential C++ (reference) | done |
 | V1, basic CUDA | stages 1, 2 and 6b on the GPU; 3 to 5 still on the CPU |
-| V2+, optimized CUDA | planned |
+| V2, description and matching on the GPU | done: only RANSAC and the warp setup are left on the CPU |
+| V3+, optimized CUDA | planned |
 
 ## Walkthrough on the indoor pair
 
@@ -158,7 +159,7 @@ CXX=clang++ ./build.sh  # or clang++
 `build.sh` does this, in order:
 1. Compiles and runs `tools/gen_brief_pattern.cpp`, which writes `generated/brief_pattern.h`.
 2. Builds `build/stitch` and `build/verify`, with the CUDA versions if there's an `nvcc`.
-3. Builds `build/render_stages`, `build/profile_v0` and, with `nvcc`, `build/profile_v1`.
+3. Builds `build/render_stages`, `build/profile_v0` and, with `nvcc`, `build/profile_gpu`.
 
 ## Running
 
@@ -200,7 +201,7 @@ for sz in small medium large; do ./build/profile_v0 test-images/$sz/img5.jpg tes
 
 ## V1: basic CUDA
 
-One kernel per step, one thread per pixel or candidate, everything in global memory. It covers the three stages that take 94–98% of V0's time: preprocessing, detection, and warp + blend. Description, matching and RANSAC still run V0's CPU code ([`src/cpu_stages.h`](src/cpu_stages.h)), so V1 copies the keypoints and the blurred pyramid back to the host. Whether they move to the GPU next depends on their share of V1's time.
+One kernel per step, one thread per pixel or candidate, everything in global memory. It covers the three stages that take 94–98% of V0's time: preprocessing, detection, and warp + blend. Description, matching and RANSAC still run V0's CPU code ([`src/cpu_stages.h`](src/cpu_stages.h)), so V1 copies the keypoints and the blurred pyramid back to the host. The kernels are in [`src/gpu_stages.h`](src/gpu_stages.h), which later versions reuse.
 
 - **Prefix sum:** a single launch. Each block scans a 2048-element chunk in shared memory, publishes its sum, then looks back over earlier chunks for the sum of everything before it (decoupled look-back). Blocks take their chunk from an atomic counter, so the chunks they wait for have always started.
 - **Collecting keypoints:** local maxima are flagged, the prefix sum turns flags into output positions, and each flagged pixel writes itself there. The list comes out in raster order.
@@ -211,16 +212,26 @@ One kernel per step, one thread per pixel or candidate, everything in global mem
 ./build/verify <image_a> <image_b>   # compares every version with V0
 ```
 
-### Profiling V1
+## V2: description and matching on the GPU
+
+**Why:** on a Tesla T4, V1 spent 48 ms, 70 ms and 58 ms (small, medium, large) describing and matching on the CPU, out of 79, 101 and 153 ms, plus up to 12 ms copying the blurred pyramids to the host for it.
+
+- **Description:** one thread per keypoint finds its orientation, and a second kernel runs its 256 tests on its level's blurred image.
+- **Matching:** one thread per descriptor compares it with all of the other image's, counting bits with `__popc`, in both directions. One thread per descriptor of A then applies the distance limit, ratio test and cross-check, and V1's prefix sum packs the matches in order.
+- **Still on the CPU:** RANSAC, which needs only the keypoints and the matches (about 100 kB), and the warp setup.
+
+Everything is integer, so the result still equals V0's byte for byte.
+
+## Profiling the GPU versions
 
 ```sh
-./build/profile_v1 <image_a> <image_b> [--runs N] [--csv PREFIX]
-nsys profile --trace=cuda,nvtx -o v1 ./build/profile_v1 <image_a> <image_b> --nsys
+./build/profile_gpu <image_a> <image_b> --version N [--runs N] [--csv PREFIX]
+nsys profile --trace=cuda,nvtx -o v2 ./build/profile_gpu <image_a> <image_b> --version 2 --nsys
 ```
 
-It reports time per stage, per kernel, for copies and for allocation. Timers disturb what they measure, so end-to-end, per-stage and per-kernel times come from separate runs; the header of [`tools/profile_v1.cu`](tools/profile_v1.cu) has the details.
+It reports time per stage, per kernel, for copies and for allocation. Timers disturb what they measure, so end-to-end, per-stage and per-kernel times come from separate runs; the header of [`tools/profile_gpu.cu`](tools/profile_gpu.cu) has the details.
 
-[`notebooks/profile.ipynb`](notebooks/profile.ipynb) does it all on Colab: builds, verifies, profiles V0 and V1 on the team's photos, and packs the results into `profile_report.zip`.
+[`notebooks/profile.ipynb`](notebooks/profile.ipynb) does it all on Colab: builds, verifies, profiles every version on the team's photos, and packs the results into `profile_report.zip`.
 
 ## Results so far (V0)
 
@@ -252,7 +263,9 @@ src/rng.h             seeded generator shared by the app and the tools
 src/cpu_stages.h      stages 3 to 5 on the CPU, used by V0 and V1
 src/cuda_util.h       CUDA buffers, copies, launches and profiling hooks
 src/v0.{h,cpp}        V0: sequential reference implementation
+src/gpu_stages.h      V1's kernels for stages 1, 2 and 6b, prefix sum and radix sort
 src/v1.{h,cu}         V1: basic CUDA
+src/v2.{h,cu}         V2: V1 plus description and matching on the GPU
 src/versions.h        table of every version
 src/main.cpp          command line, image I/O, version dispatch, timing
 tools/                BRIEF pattern generator, README stage renderer, verifier, profilers

@@ -25,7 +25,9 @@ CUDA panorama stitcher (course project, see `requirements.pdf`). Build with `./b
 - `src/cpu_stages.h`: stages 3 to 5 on the CPU, used by V0 and by any version that hasn't moved them to the GPU.
 - `src/cuda_util.h`: every CUDA allocation, copy and launch goes through its helpers, which report to a `Probe`; otherwise profilers miss it. Kernels are declared `__global__ void` (no trailing return type).
 - `tools/verify.cpp` compares every version with V0. Run it on every pair after changing any version.
-- `tools/profile_v1.cu` includes `src/v1.cu`. `notebooks/profile.ipynb` parses its CSV files and `profile_v0`'s table, so change them together.
+- `src/gpu_stages.h`: V1's kernels for stages 1, 2 and 6b, the prefix sum and the radix sort. A version that replaces one of them defines its own; don't change these, or V1 changes too.
+- GPU versions also expose `stitch_vN(images, probe)` for `tools/profile_gpu.cu`; add new ones to its `kProbedVersions`, and to `VERSIONS` in `notebooks/profile.ipynb`.
+- `tools/analyze_profile.py` parses the output of `profile_v0` and `profile_gpu` and groups kernels by the names given to `launch`, so change them together.
 - `vendor/` holds stb headers, pinned to commit `c16853e` (newer master breaks `stbi_write_*`). Don't update them from master. They are included with `-isystem`, so don't fix their warnings.
 - `generated/brief_pattern.h` (gitignored) is written on every build by `tools/gen_brief_pattern.cpp`, which `build.sh` compiles and runs. Its output depends only on `kBriefSeed` in `common.h`; never edit it by hand.
 - `src/rng.h` (`Generator`) is the one seeded RNG for the app and tools. Anything random (pattern, RANSAC sampling) draws from it with a seed in `common.h`, never from `rand()` or `<random>`.

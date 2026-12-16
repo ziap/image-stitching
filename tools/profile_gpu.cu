@@ -1,26 +1,31 @@
 // Panorama stitcher, CSC14120 Parallel Programming final project.
-// Profiler for V1: where its time goes, inside and outside the kernels.
+// Profiler for the GPU versions: where their time goes, inside and outside the kernels.
 //
 // Authors: Bui Huy Giap, Tran Ly Nhat Hao
 // Sources and references:
 //   - NVIDIA. CUDA Runtime API reference, event management; NVTX 3.
 //   - CSC14120 final project brief (requirements.pdf): timing rules.
 
-//   build/profile_v1 <image_a> <image_b> [--runs N] [--csv PREFIX]
-//   nsys profile --trace=cuda,nvtx build/profile_v1 <image_a> <image_b> --nsys
+//   build/profile_gpu <image_a> <image_b> --version N [--runs N] [--csv PREFIX]
+//   nsys profile --trace=cuda,nvtx build/profile_gpu <image_a> <image_b> --version N --nsys
 //
-// Includes v1.cu to run its pipeline with probes attached. Timers disturb what
-// they measure, so each question gets its own N runs (default 5):
+// Timers disturb what they measure, so each question gets its own N runs
+// (default 5):
 //   A. End to end: no probe; the CPU clock with the device idle at both ends.
 //   B. Stages: the device is synchronized at every stage boundary, so the CPU
 //      clock there is valid and no stage pays for another's queued work. A
 //      cudaEvent pair also gives the time between the same points on the GPU.
 //   C. Operations: a cudaEvent pair around each launch and copy, read back only
-//      after the run. Allocation and release are host calls, so the CPU clock
-//      times them; cudaFree may include a wait for queued kernels.
-// "Other" is B's wall time minus C's operations: launch overhead, waiting, and
-// for stages on the CPU the stage itself. B and C are different runs, so small
-// values, even slightly negative ones, are noise.
+//      after the run. Allocation and release are host calls, timed by the CPU
+//      clock; cudaFree waits for queued kernels, so this pass synchronizes
+//      first to keep that wait out of its time.
+// An event pair also measures part of the launch itself. "Event overhead" is
+// what it reports for an empty kernel; it matters for the sort's thousands of
+// kernels of a few microseconds. Raw times are printed and written; subtract
+// calls * overhead for an estimate of the kernels alone.
+// "Other" is B's wall time minus C's raw operation times: launch overhead,
+// waiting, and for stages on the CPU the stage itself. It can be negative where
+// event overhead exceeds it.
 //
 // --nsys makes one warm-up and one run with nothing but NVTX ranges: "run", and
 // one per stage inside it.
@@ -28,17 +33,22 @@
 
 #include <nvtx3/nvToolsExt.h>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <string>
 #include <string_view>
-#include <tuple>
+#include <utility>
+#include <vector>
 
 #define STB_IMAGE_IMPLEMENTATION
+#include "cuda_util.h"
 #include "image_io.h"
 #include "print.h"
-#include "../src/v1.cu"
+#include "versions.h"
 
 namespace {
 
@@ -46,25 +56,29 @@ using clock = std::chrono::high_resolution_clock;
 
 constexpr auto kStageCount = (int32_t)Stage::kCount;
 
+// Every version that reports to a probe, by its number. V0 has profile_v0.
+using ProbedStitchFn = auto (*)(ImageView images[2], Probe& probe) -> std::optional<OwnedImage>;
+constexpr ProbedStitchFn kProbedVersions[] = {nullptr, stitch_v1, stitch_v2};
+static_assert(std::size(kProbedVersions) == kVersionCount, "add the new version here");
+
 struct StageInfo {
   std::string_view id;
   std::string_view name;
-  bool on_gpu;
 };
 
 // In Stage's order. Numbered as in profile_v0.
 constexpr auto kStages = std::array<StageInfo, kStageCount>{
-    StageInfo{"U", "Upload images", true},
-    StageInfo{"1", "Preprocess (gray + pyramid + blur, both images)", true},
-    StageInfo{"2", "Detect (FAST + Harris + NMS + top-K, all levels)", true},
-    StageInfo{"D", "Download features for the CPU stages", true},
-    StageInfo{"3", "Describe (orientation + rotated BRIEF)", false},
-    StageInfo{"4", "Match (Hamming, ratio test, cross-check)", false},
-    StageInfo{"5", "RANSAC homography", false},
-    StageInfo{"6a", "Warp setup (camera, canvas, tables)", false},
-    StageInfo{"6b", "Warp + blend", true},
-    StageInfo{"P", "Download panorama", true},
-    StageInfo{"F", "Free device memory", true},
+    StageInfo{"U", "Upload images"},
+    StageInfo{"1", "Preprocess (gray + pyramid + blur, both images)"},
+    StageInfo{"2", "Detect (FAST + Harris + NMS + top-K, all levels)"},
+    StageInfo{"D", "Download data for the CPU stages"},
+    StageInfo{"3", "Describe (orientation + rotated BRIEF)"},
+    StageInfo{"4", "Match (Hamming, ratio test, cross-check)"},
+    StageInfo{"5", "RANSAC homography"},
+    StageInfo{"6a", "Warp setup (camera, canvas, tables)"},
+    StageInfo{"6b", "Warp + blend"},
+    StageInfo{"P", "Download panorama"},
+    StageInfo{"F", "Free device memory"},
 };
 
 constexpr auto kKindNames = std::array<std::string_view, 4>{"kernel", "copy", "alloc", "free"};
@@ -179,6 +193,7 @@ class OpProbe final : public Probe {
     if (kind == OpKind::kAlloc) peak_ = std::max(peak_, allocated_ += bytes);
     if (kind == OpKind::kFree) allocated_ -= bytes;
     if (on_host(kind)) {
+      if (kind == OpKind::kFree) synchronize();
       start_time_ = clock::now();
     } else {
       op.start = events_.next();
@@ -252,6 +267,7 @@ class NvtxProbe final : public Probe {
 
 struct Report {
   std::string gpu;
+  int32_t version;
   uint32_t width, height;  // of image A
   uint32_t out_width, out_height;
   int32_t runs;
@@ -259,7 +275,12 @@ struct Report {
   std::array<double, kStageCount> wall_avg, wall_min, gpu_avg;
   std::map<OpKey, OpTotal> ops;  // totals over all runs
   uint64_t peak_bytes;
+  double event_overhead_us;
 
+  // Whether the stage used the GPU at all.
+  auto on_gpu(int32_t stage) const -> bool {
+    return std::any_of(ops.begin(), ops.end(), [&](const auto& entry) { return entry.first.stage == stage; });
+  }
   // Average per run over one stage (or all, for stage < 0) and kind.
   auto op_ms(int32_t stage, OpKind kind) const -> double {
     auto ms = 0.0;
@@ -287,8 +308,8 @@ struct Report {
 constexpr auto kMB = 1e6;
 
 auto print_report(const Report& r) -> void {
-  println(stdout, "V1 profile on {}: {}x{} pair -> {}x{}, average of {} runs per pass after 1 warm-up", r.gpu, r.width,
-          r.height, r.out_width, r.out_height, r.runs);
+  println(stdout, "V{} profile on {}: {}x{} pair -> {}x{}, average of {} runs per pass after 1 warm-up", r.version, r.gpu,
+          r.width, r.height, r.out_width, r.out_height, r.runs);
   println(stdout, "");
   // Same row format as profile_v0.
   println(stdout, "| Stage | Avg (ms) | Min (ms) | Share |");
@@ -296,8 +317,8 @@ auto print_report(const Report& r) -> void {
   const auto total = r.wall_total();
   for (auto s = int32_t{0}; s < kStageCount; ++s)
     println(stdout, "| {} {}{} | {:.2f} | {:.2f} | {:.1f}% |", kStages[s].id, kStages[s].name,
-            kStages[s].on_gpu ? " *" : "", r.wall_avg[s], r.wall_min[s], 100 * r.wall_avg[s] / total);
-  println(stdout, "* on the GPU; wall time, device synchronized at both ends");
+            r.on_gpu(s) ? " *" : "", r.wall_avg[s], r.wall_min[s], 100 * r.wall_avg[s] / total);
+  println(stdout, "* uses the GPU; wall time, device synchronized at both ends");
   println(stdout, "");
   println(stdout, "| Stage | Wall (ms) | GPU events (ms) | Kernels (ms) | Copies (ms) | Alloc + free (ms) | Other (ms) |");
   println(stdout, "|---|---:|---:|---:|---:|---:|---:|");
@@ -314,6 +335,8 @@ auto print_report(const Report& r) -> void {
           r.op_ms(-1, OpKind::kKernel), r.op_count(OpKind::kKernel), r.op_ms(-1, OpKind::kCopy),
           (double)r.copied_bytes() / kMB, r.op_count(OpKind::kCopy),
           r.op_ms(-1, OpKind::kAlloc) + r.op_ms(-1, OpKind::kFree), r.op_count(OpKind::kAlloc));
+  println(stdout, "Event overhead: {:.2f} us per launch, {:.2f} ms of the kernel time above", r.event_overhead_us,
+          r.event_overhead_us * (double)r.op_count(OpKind::kKernel) / 1000);
   println(stdout, "Peak device memory allocated: {:.1f} MB", (double)r.peak_bytes / kMB);
   println(stdout, "");
 
@@ -337,19 +360,20 @@ auto open_csv(const std::string& path) -> std::FILE* {
 
 auto write_csv(const Report& r, const std::string& prefix) -> void {
   auto* f = open_csv(prefix + "_summary.csv");
-  println(f, "gpu,width,height,out_width,out_height,runs,end_to_end_avg_ms,end_to_end_min_ms,stages_ms,kernel_ms,copy_ms,"
-             "alloc_ms,free_ms,launches,copies,copied_bytes,allocations,peak_bytes");
-  println(f, "\"{}\",{},{},{},{},{},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{},{},{},{},{}", r.gpu, r.width, r.height,
+  println(f, "version,gpu,width,height,out_width,out_height,runs,end_to_end_avg_ms,end_to_end_min_ms,stages_ms,kernel_ms,copy_ms,"
+             "alloc_ms,free_ms,launches,copies,copied_bytes,allocations,peak_bytes,event_overhead_us");
+  println(f, "{},\"{}\",{},{},{},{},{},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{},{},{},{},{},{:.4f}", r.version, r.gpu, r.width, r.height,
           r.out_width, r.out_height, r.runs, r.end_to_end_avg, r.end_to_end_min, r.wall_total(),
           r.op_ms(-1, OpKind::kKernel), r.op_ms(-1, OpKind::kCopy), r.op_ms(-1, OpKind::kAlloc), r.op_ms(-1, OpKind::kFree),
-          r.op_count(OpKind::kKernel), r.op_count(OpKind::kCopy), r.copied_bytes(), r.op_count(OpKind::kAlloc), r.peak_bytes);
+          r.op_count(OpKind::kKernel), r.op_count(OpKind::kCopy), r.copied_bytes(), r.op_count(OpKind::kAlloc), r.peak_bytes,
+          r.event_overhead_us);
   std::fclose(f);
 
   f = open_csv(prefix + "_stages.csv");
   println(f, "stage,name,on_gpu,wall_avg_ms,wall_min_ms,gpu_event_ms,kernel_ms,copy_ms,alloc_ms,free_ms");
   for (auto s = int32_t{0}; s < kStageCount; ++s)
     println(f, "{},\"{}\",{},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f}", kStages[s].id, kStages[s].name,
-            kStages[s].on_gpu ? 1 : 0, r.wall_avg[s], r.wall_min[s], r.gpu_avg[s], r.op_ms(s, OpKind::kKernel),
+            r.on_gpu(s) ? 1 : 0, r.wall_avg[s], r.wall_min[s], r.gpu_avg[s], r.op_ms(s, OpKind::kKernel),
             r.op_ms(s, OpKind::kCopy), r.op_ms(s, OpKind::kAlloc), r.op_ms(s, OpKind::kFree));
   std::fclose(f);
 
@@ -367,16 +391,40 @@ auto gpu_name() -> std::string {
   return props.name;
 }
 
-auto measure(ImageView images[2], const OwnedImage& panorama, int32_t runs) -> Report {
-  auto r = Report{.gpu = gpu_name(), .width = images[0].width, .height = images[0].height, .out_width = panorama.width,
+__global__ void empty_kernel() {}
+
+// What an event pair reports for a kernel that does nothing: the median of many.
+auto measure_event_overhead_us() -> double {
+  constexpr auto kSamples = uint64_t{501};
+  auto events = EventPool(2 * kSamples);
+  auto pairs = std::vector<std::pair<cudaEvent_t, cudaEvent_t>>(kSamples);
+  auto probe = Probe{};
+  for (auto& [start, end] : pairs) {
+    start = events.next();
+    end = events.next();
+    record(start);
+    launch(probe, "empty", empty_kernel, 1, 1);
+    record(end);
+  }
+  synchronize();
+  auto us = std::vector<double>{};
+  for (const auto& [start, end] : pairs) us.push_back(1000 * elapsed_ms(start, end));
+  std::nth_element(us.begin(), us.begin() + kSamples / 2, us.end());
+  return us[kSamples / 2];
+}
+
+auto measure(int32_t version, ImageView images[2], const OwnedImage& panorama, int32_t runs) -> Report {
+  const auto stitch = kVersions[version];
+  const auto stitch_probed = kProbedVersions[version];
+  auto r = Report{.gpu = gpu_name(), .version = version, .width = images[0].width, .height = images[0].height, .out_width = panorama.width,
                   .out_height = panorama.height, .runs = runs, .end_to_end_avg = 0,
                   .end_to_end_min = std::numeric_limits<double>::infinity(), .wall_avg = {}, .wall_min = {}, .gpu_avg = {},
-                  .ops = {}, .peak_bytes = 0};
+                  .ops = {}, .peak_bytes = 0, .event_overhead_us = measure_event_overhead_us()};
   // Pass A.
   for (auto i = int32_t{0}; i < runs; ++i) {
     synchronize();
     const auto start = clock::now();
-    const auto result = stitch_v1(images);
+    const auto result = stitch(images);
     synchronize();
     const auto ms = ms_since(start);
     r.end_to_end_avg += ms / runs;
@@ -387,7 +435,7 @@ auto measure(ImageView images[2], const OwnedImage& panorama, int32_t runs) -> R
   auto stage_probe = StageProbe{};
   for (auto i = int32_t{0}; i < runs; ++i) {
     synchronize();
-    const auto result = stitch(images, stage_probe);
+    const auto result = stitch_probed(images, stage_probe);
     const auto times = stage_probe.take();
     for (auto s = int32_t{0}; s < kStageCount; ++s) {
       r.wall_avg[s] += times.wall[s] / runs;
@@ -397,11 +445,11 @@ auto measure(ImageView images[2], const OwnedImage& panorama, int32_t runs) -> R
   }
   // Pass C.
   auto counter = CountingProbe{};
-  stitch(images, counter);
+  stitch_probed(images, counter);
   auto op_probe = OpProbe(counter.events);
   for (auto i = int32_t{0}; i < runs; ++i) {
     synchronize();
-    const auto result = stitch(images, op_probe);
+    const auto result = stitch_probed(images, op_probe);
     op_probe.finish_run();
   }
   r.ops = op_probe.totals();
@@ -410,7 +458,7 @@ auto measure(ImageView images[2], const OwnedImage& panorama, int32_t runs) -> R
 }
 
 [[noreturn]] auto usage(std::string_view prog) -> void {
-  println(stderr, "usage: {} <image_a> <image_b> [--runs N] [--csv PREFIX] [--nsys]", prog);
+  println(stderr, "usage: {} <image_a> <image_b> --version <1..{}> [--runs N] [--csv PREFIX] [--nsys]", prog, kVersionCount - 1);
   std::exit(1);
 }
 
@@ -419,12 +467,15 @@ auto measure(ImageView images[2], const OwnedImage& panorama, int32_t runs) -> R
 auto main(int argc, char** argv) -> int {
   auto paths = std::array<const char*, 2>{};
   auto npaths = int32_t{0};
+  auto version = int32_t{0};
   auto runs = int32_t{5};
   auto csv = std::string{};
   auto nsys = false;
   for (auto i = int{1}; i < argc; ++i) {
     const auto arg = std::string_view{argv[i]};
-    if (arg == "--runs" && i + 1 < argc) {
+    if (arg == "--version" && i + 1 < argc) {
+      version = std::atoi(argv[++i]);
+    } else if (arg == "--runs" && i + 1 < argc) {
       runs = std::atoi(argv[++i]);
     } else if (arg == "--csv" && i + 1 < argc) {
       csv = argv[++i];
@@ -436,11 +487,11 @@ auto main(int argc, char** argv) -> int {
       usage(argv[0]);
     }
   }
-  if (npaths != 2 || runs < 1) usage(argv[0]);
+  if (npaths != 2 || runs < 1 || version < 1 || version >= kVersionCount) usage(argv[0]);
   auto images = std::array{load_image(paths[0]), load_image(paths[1])};
 
   // Warm-up, excluded from timing: creates the CUDA context and loads kernels.
-  const auto panorama = stitch_v1(images.data());
+  const auto panorama = kVersions[version](images.data());
   if (!panorama) {
     println(stderr, "no panorama for this pair; nothing to profile");
     return 1;
@@ -450,11 +501,11 @@ auto main(int argc, char** argv) -> int {
     synchronize();
     nvtxRangePushA("run");
     auto probe = NvtxProbe{};
-    const auto result = stitch(images.data(), probe);
+    const auto result = kProbedVersions[version](images.data(), probe);
     synchronize();
     nvtxRangePop();
   } else {
-    const auto report = measure(images.data(), *panorama, runs);
+    const auto report = measure(version, images.data(), *panorama, runs);
     print_report(report);
     if (!csv.empty()) write_csv(report, csv);
   }

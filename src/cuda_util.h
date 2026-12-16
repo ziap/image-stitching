@@ -27,7 +27,7 @@ enum class Stage : int32_t {
   kUpload,            // input images to the GPU
   kPreprocess,        // 1
   kDetect,            // 2
-  kDownloadFeatures,  // keypoints and blurred levels, for stages still on the CPU
+  kDownloadFeatures,  // whatever the stages still on the CPU need
   kDescribe,          // 3
   kMatch,             // 4
   kRansac,            // 5
@@ -115,15 +115,22 @@ auto launch(Probe& probe, const char* name, void (*kernel)(Params...), uint32_t 
   probe.end_op();
 }
 
-// One thread per item: launches kernel(n, args...) on enough blocks for n
-// threads. Each thread handles item item_index() if that is below n.
+// One thread per item: launches kernel(n, args...) on enough blocks of `threads`
+// threads for n of them. Each thread handles item item_index() if that is below n.
+template <class... Params, class... Args>
+auto launch_per_item(Probe& probe, const char* name, uint32_t threads, void (*kernel)(uint32_t, Params...), uint32_t n,
+                     Args... args) -> void {
+  if (n == 0) return;
+  launch(probe, name, kernel, (n + threads - 1) / threads, threads, n, args...);
+}
+
+// Block size for pixels, where there are always enough to fill the GPU.
 inline constexpr auto kThreadsPerBlock = uint32_t{256};
 
 template <class... Params, class... Args>
 auto launch_per_item(Probe& probe, const char* name, void (*kernel)(uint32_t, Params...), uint32_t n, Args... args)
     -> void {
-  if (n == 0) return;
-  launch(probe, name, kernel, (n + kThreadsPerBlock - 1) / kThreadsPerBlock, kThreadsPerBlock, n, args...);
+  launch_per_item(probe, name, kThreadsPerBlock, kernel, n, args...);
 }
 
 __device__ inline auto item_index() -> uint32_t {

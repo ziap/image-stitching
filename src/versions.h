@@ -14,12 +14,14 @@
 #include "v0.h"
 #ifdef STITCH_CUDA  // set by build.sh when nvcc is available
 #include "v1.h"
+#include "v2.h"
 #endif
 
 inline constexpr StitchFn kVersions[] = {
     stitch_v0,
 #ifdef STITCH_CUDA
     stitch_v1,
+    stitch_v2,
 #endif
 };
 inline constexpr auto kVersionCount = (int32_t)std::size(kVersions);
