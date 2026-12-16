@@ -93,7 +93,7 @@ auto run_stages(ImageView images[2]) -> Run {
   auto cylindrical = std::optional<CylindricalMapping>{};
   auto planar = std::optional<PlanarMapping>{};
   timed(ms, kSetup, [&] {
-    if (const auto camera = camera_from_homography(homography->h, a, b)) cylindrical = cylindrical_mapping(a, b, *camera);
+    if (const auto camera = camera_from_homography(homography->h, a, b)) cylindrical = cylindrical_mapping(a, b, homography->h, camera->f);
     if (!cylindrical) planar = planar_mapping(a, b, homography->h);
     return 0;
   });

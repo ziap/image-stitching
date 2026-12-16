@@ -218,8 +218,10 @@ inline constexpr auto kMinInliers = uint32_t{12};
 // Szeliski, 2000; as in OpenCV's focalsFromHomography). With a plausible f,
 // the panorama is cylindrical: canvas pixel (u, v) is the direction at angle
 // u / f around A's vertical axis and height v / f, so vertical lines stay
-// straight and B's far side is not stretched. Otherwise the panorama is
-// planar: A's frame extended to contain B mapped by H.
+// straight and B's far side is not stretched. The camera only shapes the
+// canvas; B is still sampled through H, which fits the matches better than the
+// camera model does. Otherwise the panorama is planar: A's frame extended to
+// contain B mapped by H.
 //
 // f is plausible within [kMinFocalScale, kMaxFocalScale] times the image
 // width (horizontal field of view about 120 down to 11 degrees). Cylindrical

@@ -638,21 +638,13 @@ struct Ray {
   float z;
 };
 
-// R * d: a ray in B's camera frame turned into A's.
-auto rotate(const float* r, Ray d) -> Ray {
+// M * d for a row-major 3x3 matrix. With a rotation, d in another camera's
+// frame; with a homography, d = (x, y, 1) to a homogeneous point.
+auto transform(const float* m, Ray d) -> Ray {
   return {
-      .x = r[0] * d.x + r[1] * d.y + r[2] * d.z,
-      .y = r[3] * d.x + r[4] * d.y + r[5] * d.z,
-      .z = r[6] * d.x + r[7] * d.y + r[8] * d.z,
-  };
-}
-
-// R^T * d: a ray in A's camera frame turned into B's.
-auto rotate_transposed(const float* r, Ray d) -> Ray {
-  return {
-      .x = r[0] * d.x + r[3] * d.y + r[6] * d.z,
-      .y = r[1] * d.x + r[4] * d.y + r[7] * d.z,
-      .z = r[2] * d.x + r[5] * d.y + r[8] * d.z,
+      .x = m[0] * d.x + m[1] * d.y + m[2] * d.z,
+      .y = m[3] * d.x + m[4] * d.y + m[5] * d.z,
+      .z = m[6] * d.x + m[7] * d.y + m[8] * d.z,
   };
 }
 
@@ -737,7 +729,7 @@ auto reproduces(const Homography& h, const Camera& camera, const ImageView& a, c
     auto p = Point2{};
     if (!project(h, corner, p)) return false;
     const auto by_h = ray_through(p, ca, camera.f);
-    const auto by_camera = rotate(camera.r, ray_through(corner, cb, camera.f));
+    const auto by_camera = transform(camera.r, ray_through(corner, cb, camera.f));
     if (!(camera.f * angle_between(by_h, by_camera) <= max_error)) return false;
   }
   return true;
@@ -861,32 +853,39 @@ auto planar_mapping(const ImageView& a, const ImageView& b, const Homography& h)
 }
 
 // Cylindrical panorama around A's vertical axis: canvas pixel (u, v) is the
-// ray (sin t, v / f, cos t) with t = u / f, in A's camera frame.
+// ray (sin t, v / f, cos t) with t = u / f, in A's camera frame. The camera only
+// shapes the canvas: B is reached through H itself, so the overlap is aligned as
+// well as H aligns it, not as well as the camera model approximates H.
 struct CylindricalMapping {
   static constexpr auto kExactA = false;
 
-  Camera camera;
+  float f;
   Point2 center_a;
-  Point2 center_b;
+  Mat3 ray_to_b;  // ray in A's frame -> homogeneous pixel of B: H^-1 * K_A
   Canvas canvas;
   std::unique_ptr<float[]> sin_t;  // per canvas column
   std::unique_ptr<float[]> cos_t;
 
   auto ray(uint32_t cx, uint32_t cy) const -> Ray {
-    return {.x = sin_t[cx], .y = canvas.y(cy) / camera.f, .z = cos_t[cx]};
+    return {.x = sin_t[cx], .y = canvas.y(cy) / f, .z = cos_t[cx]};
   }
   auto to_a(uint32_t cx, uint32_t cy, Point2& p) const -> bool {
-    return project_ray(ray(cx, cy), camera.f, center_a, p);
+    return project_ray(ray(cx, cy), f, center_a, p);
   }
   auto to_b(uint32_t cx, uint32_t cy, Point2& p) const -> bool {
-    return project_ray(rotate_transposed(camera.r, ray(cx, cy)), camera.f, center_b, p);
+    const auto q = transform(ray_to_b.data(), ray(cx, cy));
+    if (q.z <= kMinDepth) return false;
+    p = Point2{.x = q.x / q.z, .y = q.y / q.z};
+    return true;
   }
 };
 
-auto cylindrical_mapping(const ImageView& a, const ImageView& b, const Camera& camera)
+// Cylinder of radius f (the camera's focal length) showing A and B mapped by h.
+auto cylindrical_mapping(const ImageView& a, const ImageView& b, const Homography& h, float f)
     -> std::optional<CylindricalMapping> {
-  const auto f = camera.f;
-  const auto ca = center_of(a), cb = center_of(b);
+  const auto h_inv = invert(h);
+  if (!h_inv) return std::nullopt;
+  const auto ca = center_of(a);
   // Border points of each image, as rays in A's frame, onto the cylinder.
   auto bounds = Bounds{};
   const auto add_ray = [&](Ray d) {
@@ -894,15 +893,17 @@ auto cylindrical_mapping(const ImageView& a, const ImageView& b, const Camera& c
   };
   for_each_border_point(a, [&](float x, float y) { add_ray({.x = (x - ca.x) / f, .y = (y - ca.y) / f, .z = 1}); });
   for_each_border_point(b, [&](float x, float y) {
-    add_ray(rotate(camera.r, {.x = (x - cb.x) / f, .y = (y - cb.y) / f, .z = 1}));
+    const auto q = transform(h.m, {.x = x, .y = y, .z = 1});  // homogeneous pixel of A
+    add_ray({.x = (q.x - ca.x * q.z) / f, .y = (q.y - ca.y * q.z) / f, .z = q.z});
   });
   const auto canvas = bounds.canvas(a);
   if (!canvas) return std::nullopt;
 
+  const auto k_a = Mat3{f, 0, ca.x, 0, f, ca.y, 0, 0, 1};
   auto mapping = CylindricalMapping{
-      .camera = camera,
+      .f = f,
       .center_a = ca,
-      .center_b = cb,
+      .ray_to_b = mul3(std::to_array(h_inv->m), k_a),
       .canvas = *canvas,
       .sin_t = std::make_unique_for_overwrite<float[]>(canvas->width),
       .cos_t = std::make_unique_for_overwrite<float[]>(canvas->width),
@@ -1002,7 +1003,7 @@ auto stitch_v0(ImageView images[2]) -> std::optional<OwnedImage> {
 
   // Cylindrical when the camera can be recovered from H, planar otherwise.
   if (const auto camera = camera_from_homography(homography->h, images[0], images[1])) {
-    if (const auto mapping = cylindrical_mapping(images[0], images[1], *camera))
+    if (const auto mapping = cylindrical_mapping(images[0], images[1], homography->h, camera->f))
       return warp_blend(images[0], images[1], *mapping);
   }
   if (const auto mapping = planar_mapping(images[0], images[1], homography->h))

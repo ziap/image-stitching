@@ -110,7 +110,7 @@ the origin to the image center:
 1. **Focal length:** `M = K⁻¹ H' K` must be a scaled rotation, so its first two columns, and its first two rows, are orthogonal and of equal length. Each pair of constraints gives f² in closed form (Shum & Szeliski; OpenCV's `focalsFromHomography` uses the same formulas). f must give a horizontal field of view between about 11° and 120°.
 2. **Rotation:** `R = K⁻¹ H' K`, scaled to det 1 and orthonormalized.
 3. **Model check:** the camera model must reproduce H. For each of B's corners, the ray H implies and the ray the camera implies (R times B's own ray) may differ by at most 5% of the image width, measured as f times the angle between them. An angle doesn't grow with perspective the way a distance in A's image plane does, so large rotations aren't penalized. Otherwise, for example when the two shots used different zoom, the panorama falls back to planar.
-4. **Mapping:** canvas pixel `(u, v)` is the ray `d = (sin(u/f), v/f, cos(u/f))` in A's camera frame. It lands in A at `f·(dₓ, d_y)/d_z + c_A`, and in B at the same projection of `Rᵀ·d`, plus `c_B`.
+4. **Mapping:** canvas pixel `(u, v)` is the ray `d = (sin(u/f), v/f, cos(u/f))` in A's camera frame. It lands in A at `f·(dₓ, d_y)/d_z + c_A`, and in B at `H⁻¹` applied to that point. B goes through H rather than through `R`: the camera model only approximates H (step 3 allows a few percent), and using it to place B visibly doubled the overlap.
 
 For this pair, f = 1302 px (a 52.3° horizontal field of view), and the model
 check passes.
@@ -124,7 +124,7 @@ The same images with a 64 px grid drawn on them (yellow on A, cyan on B), warped
 *Cylindrical: vertical lines stay vertical, horizontal lines bend gently, and
 B keeps its scale.*
 
-On this pair, black padding drops from 17.4% of the canvas (planar) to 5.4%
+On this pair, black padding drops from 17.4% of the canvas (planar) to 5.9%
 (cylindrical). OpenCV's spherical stitcher also leaves 5.3%.
 
 #### Sampling and blending
@@ -137,7 +137,7 @@ On this pair, black padding drops from 17.4% of the canvas (planar) to 5.4%
 *Blue: A only. Orange: B only. Blended in between, by B's weight.*
 
 ![Cylindrical panorama](test-images/demo-stages/07_panorama.jpg)
-*Final panorama (cylindrical), 1667×739.*
+*Final panorama (cylindrical), 1667×742.*
 
 ![Planar panorama](test-images/demo-stages/07_panorama_planar.jpg)
 *The same pair with the planar fallback, for comparison, 2042×942.*
@@ -172,7 +172,7 @@ CXX=clang++ ./build.sh  # or clang++
 
 ```sh
 $ ./build/stitch test-images/small/img5.jpg test-images/small/img6.jpg pano.jpg --version 0
-version 0: 1280x720 + 1280x720 -> 1667x739, avg 141.971 ms, min 140.421 ms over 5 runs
+version 0: 1280x720 + 1280x720 -> 1667x742, avg 138.505 ms, min 137.603 ms over 5 runs
 ```
 
 To regenerate this README's illustrations:
@@ -205,9 +205,9 @@ The indoor pair, end to end. Single thread, AMD Ryzen 5 5600G, clang 21,
 
 | Input | Panorama | V0 time |
 |---|---|---|
-| 1280×720 | 1667×739 | 142 ms |
-| 1920×1080 | 2497×1107 | 289 ms |
-| 3840×2160 | 4981×2207 | 1125 ms |
+| 1280×720 | 1667×742 | 139 ms |
+| 1920×1080 | 2493×1111 | 282 ms |
+| 3840×2160 | 4971×2220 | 1096 ms |
 
 Per-stage timings and the CUDA versions are next.
 

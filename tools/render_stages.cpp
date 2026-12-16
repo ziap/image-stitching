@@ -327,7 +327,7 @@ auto main(int argc, char** argv) -> int {
 
   const auto planar = planar_mapping(a, b, ransac_result->h);
   const auto camera = camera_from_homography(ransac_result->h, a, b);
-  const auto cylindrical = camera ? cylindrical_mapping(a, b, *camera) : std::nullopt;
+  const auto cylindrical = camera ? cylindrical_mapping(a, b, ransac_result->h, camera->f) : std::nullopt;
   if (!cylindrical) {
     println(stderr, "no camera model reproduces this pair's homography (e.g. different zoom); no cylindrical figures");
     return 1;
