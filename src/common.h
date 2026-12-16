@@ -23,6 +23,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -37,8 +38,10 @@ struct Image {
 };
 
 using ImageView = Image<uint8_t*>;
-using OwnedImage = Image<std::unique_ptr<uint8_t[]>>;
-// Single-channel 8-bit image: same layout as OwnedImage, one byte per pixel.
+// The deleter lets a version return memory that isn't from new[], such as
+// page-locked memory it wants back. std::make_unique results convert to it.
+using OwnedImage = Image<std::unique_ptr<uint8_t[], std::function<void(uint8_t*)>>>;
+// Single-channel 8-bit image, one byte per pixel.
 using GrayImage = Image<std::unique_ptr<uint8_t[]>>;
 
 // ---- Stage 1: preprocessing parameters, shared by every version ----------

@@ -58,7 +58,7 @@ constexpr auto kStageCount = (int32_t)Stage::kCount;
 
 // Every version that reports to a probe, by its number. V0 has profile_v0.
 using ProbedStitchFn = auto (*)(ImageView images[2], Probe& probe) -> std::optional<OwnedImage>;
-constexpr ProbedStitchFn kProbedVersions[] = {nullptr, stitch_v1, stitch_v2};
+constexpr ProbedStitchFn kProbedVersions[] = {nullptr, stitch_v1, stitch_v2, stitch_v3};
 static_assert(std::size(kProbedVersions) == kVersionCount, "add the new version here");
 
 struct StageInfo {
@@ -331,13 +331,13 @@ auto print_report(const Report& r) -> void {
   println(stdout, "");
   println(stdout, "End to end, no probes: avg {:.2f} ms, min {:.2f} ms (stages above add up to {:.2f} ms)", r.end_to_end_avg,
           r.end_to_end_min, total);
-  println(stdout, "Kernels {:.2f} ms in {} launches; copies {:.2f} ms, {:.1f} MB in {}; alloc + free {:.2f} ms, {} allocations",
+  println(stdout, "Kernels {:.2f} ms in {} launches; copies {:.2f} ms, {:.1f} MB in {}; alloc + free {:.2f} ms, {} buffers",
           r.op_ms(-1, OpKind::kKernel), r.op_count(OpKind::kKernel), r.op_ms(-1, OpKind::kCopy),
           (double)r.copied_bytes() / kMB, r.op_count(OpKind::kCopy),
           r.op_ms(-1, OpKind::kAlloc) + r.op_ms(-1, OpKind::kFree), r.op_count(OpKind::kAlloc));
   println(stdout, "Event overhead: {:.2f} us per launch, {:.2f} ms of the kernel time above", r.event_overhead_us,
           r.event_overhead_us * (double)r.op_count(OpKind::kKernel) / 1000);
-  println(stdout, "Peak device memory allocated: {:.1f} MB", (double)r.peak_bytes / kMB);
+  println(stdout, "Peak device memory in use: {:.1f} MB", (double)r.peak_bytes / kMB);
   println(stdout, "");
 
   auto sorted = std::vector<std::pair<OpKey, OpTotal>>(r.ops.begin(), r.ops.end());
@@ -413,11 +413,11 @@ auto measure_event_overhead_us() -> double {
   return us[kSamples / 2];
 }
 
-auto measure(int32_t version, ImageView images[2], const OwnedImage& panorama, int32_t runs) -> Report {
+auto measure(int32_t version, ImageView images[2], uint32_t out_width, uint32_t out_height, int32_t runs) -> Report {
   const auto stitch = kVersions[version];
   const auto stitch_probed = kProbedVersions[version];
-  auto r = Report{.gpu = gpu_name(), .version = version, .width = images[0].width, .height = images[0].height, .out_width = panorama.width,
-                  .out_height = panorama.height, .runs = runs, .end_to_end_avg = 0,
+  auto r = Report{.gpu = gpu_name(), .version = version, .width = images[0].width, .height = images[0].height, .out_width = out_width,
+                  .out_height = out_height, .runs = runs, .end_to_end_avg = 0,
                   .end_to_end_min = std::numeric_limits<double>::infinity(), .wall_avg = {}, .wall_min = {}, .gpu_avg = {},
                   .ops = {}, .peak_bytes = 0, .event_overhead_us = measure_event_overhead_us()};
   // Pass A.
@@ -491,11 +491,13 @@ auto main(int argc, char** argv) -> int {
   auto images = std::array{load_image(paths[0]), load_image(paths[1])};
 
   // Warm-up, excluded from timing: creates the CUDA context and loads kernels.
-  const auto panorama = kVersions[version](images.data());
+  auto panorama = kVersions[version](images.data());
   if (!panorama) {
     println(stderr, "no panorama for this pair; nothing to profile");
     return 1;
   }
+  const auto out_width = panorama->width, out_height = panorama->height;
+  panorama.reset();  // lets the version reuse the memory
 
   if (nsys) {
     synchronize();
@@ -505,7 +507,7 @@ auto main(int argc, char** argv) -> int {
     synchronize();
     nvtxRangePop();
   } else {
-    const auto report = measure(version, images.data(), *panorama, runs);
+    const auto report = measure(version, images.data(), out_width, out_height, runs);
     print_report(report);
     if (!csv.empty()) write_csv(report, csv);
   }

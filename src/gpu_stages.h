@@ -462,8 +462,7 @@ auto warp_blend(Probe& probe, const ImageView& a, const ImageView& b, const Mapp
   launch_per_item(probe, "warp_blend", warp_blend_kernel<Mapping>, width * height, a, b, mapping, canvas.get());
 
   probe.begin_stage(Stage::kDownloadPanorama);
-  auto out =
-      OwnedImage{.width = width, .height = height, .buffer = std::make_unique_for_overwrite<uint8_t[]>(size)};
+  auto out = OwnedImage{.width = width, .height = height, .buffer = make_panorama_buffer(probe, size)};
   download(probe, "panorama", out.buffer.get(), canvas.get(), size);
   probe.begin_stage(Stage::kRelease);
   return out;

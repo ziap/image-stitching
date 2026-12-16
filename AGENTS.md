@@ -23,9 +23,10 @@ CUDA panorama stitcher (course project, see `requirements.pdf`). Build with `./b
 - `src/geometry.h`: the floating-point part of stages 5 and 6, shared by every version so their results match bit for bit. `STITCH_HD` functions also run in CUDA kernels: only `+ - * /` and `sqrt` there, never `hypot`, `sin`, `pow`... Stages 1-4 are integer and each version has its own.
 - Each version `vN` lives in `src/vN.{h,cpp}` (or `.cu`) and exposes exactly `auto stitch_vN(ImageView images[2]) -> std::optional<OwnedImage>` (empty when no panorama can be made). Register it in `kVersions` in `src/versions.h`.
 - `src/cpu_stages.h`: stages 3 to 5 on the CPU, used by V0 and by any version that hasn't moved them to the GPU.
-- `src/cuda_util.h`: every CUDA allocation, copy and launch goes through its helpers, which report to a `Probe`; otherwise profilers miss it. Kernels are declared `__global__ void` (no trailing return type).
+- `src/cuda_util.h`: every CUDA allocation, copy and launch goes through its helpers, which report to a `Probe`; otherwise profilers miss it. Setting `probe.pool` makes a run take its buffers from a `MemoryPool` (V3). Kernels are declared `__global__ void` (no trailing return type).
 - `tools/verify.cpp` compares every version with V0. Run it on every pair after changing any version.
 - `src/gpu_stages.h`: V1's kernels for stages 1, 2 and 6b, the prefix sum and the radix sort. A version that replaces one of them defines its own; don't change these, or V1 changes too.
+- V3 has no kernels: it runs `stitch_v2` with a memory pool. Timing loops must drop the previous panorama before the next run, outside the timer, so its page-locked memory can be reused.
 - GPU versions also expose `stitch_vN(images, probe)` for `tools/profile_gpu.cu`; add new ones to its `kProbedVersions`, and to `VERSIONS` in `notebooks/profile.ipynb`.
 - `tools/analyze_profile.py` parses the output of `profile_v0` and `profile_gpu` and groups kernels by the names given to `launch`, so change them together.
 - `vendor/` holds stb headers, pinned to commit `c16853e` (newer master breaks `stbi_write_*`). Don't update them from master. They are included with `-isystem`, so don't fix their warnings.

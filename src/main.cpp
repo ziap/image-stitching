@@ -79,6 +79,7 @@ auto main(int argc, char** argv) -> int {
   auto total_ms = 0.0;
   auto min_ms = std::numeric_limits<double>::infinity();
   for (auto r = int32_t{0}; r < runs; ++r) {
+    result.reset();  // not timed, and lets a version reuse the memory
     const auto t0 = clock::now();
     result = stitch(images.data());
     const auto t1 = clock::now();

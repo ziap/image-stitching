@@ -13,7 +13,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
+#include <memory>
 #include <utility>
+#include <vector>
+
+#include "common.h"
 
 // Exits with CUDA's message if a runtime call failed.
 inline auto check(cudaError_t status, const char* what) -> void {
@@ -40,9 +45,37 @@ enum class Stage : int32_t {
 
 enum class OpKind : int32_t { kKernel, kCopy, kAlloc, kFree };
 
+// Memory blocks kept for the next request of exactly the same size. A run that
+// repeats an earlier one's requests therefore finds a block for each of them.
+// Blocks are never given back to CUDA: meant for a few image sizes, not many.
+class BlockCache {
+ public:
+  // nullptr if there is none of this size.
+  auto take(uint64_t bytes) -> void* {
+    auto& blocks = free_[bytes];
+    if (blocks.empty()) return nullptr;
+    auto* block = blocks.back();
+    blocks.pop_back();
+    return block;
+  }
+  auto put_back(void* block, uint64_t bytes) -> void { free_[bytes].push_back(block); }
+
+ private:
+  std::map<uint64_t, std::vector<void*>> free_;
+};
+
+// Memory reused between runs. Not thread-safe.
+struct MemoryPool {
+  BlockCache device;
+  BlockCache pinned;  // page-locked host memory
+};
+
 // Told about every stage and every CUDA operation. This one ignores them, so
 // an unprofiled run pays only for the empty calls.
 struct Probe {
+  // Where the run's buffers come from; without one, each is allocated and freed.
+  MemoryPool* pool = nullptr;
+
   virtual ~Probe() = default;
   virtual auto begin_stage(Stage) -> void {}  // ends the previous stage
   virtual auto end_stages() -> void {}
@@ -50,28 +83,37 @@ struct Probe {
   virtual auto end_op() -> void {}
 };
 
-// Uninitialized device array. Frees itself; move-only.
+// Uninitialized device array. Frees itself, or goes back to the pool it came
+// from; move-only. The pool may hand out a block that queued kernels still use:
+// later work runs after them, as everything is launched on one stream.
 template <class T>
 class DeviceBuffer {
  public:
   // Holds at least one element, so get() is never null.
-  DeviceBuffer(Probe& probe, uint64_t count) : probe_(&probe), bytes_((count ? count : 1) * sizeof(T)) {
-    probe.begin_op(OpKind::kAlloc, "cudaMalloc", bytes_);
-    check(cudaMalloc(&data_, bytes_), "cudaMalloc");
+  DeviceBuffer(Probe& probe, uint64_t count)
+      : probe_(&probe), pool_(probe.pool), bytes_((count ? count : 1) * sizeof(T)) {
+    probe.begin_op(OpKind::kAlloc, pool_ ? "pool_take" : "cudaMalloc", bytes_);
+    if (pool_) data_ = (T*)pool_->device.take(bytes_);
+    if (!data_) check(cudaMalloc(&data_, bytes_), "cudaMalloc");
     probe.end_op();
   }
-  DeviceBuffer(DeviceBuffer&& other) noexcept 
-      : probe_(other.probe_), bytes_(other.bytes_), data_(std::exchange(other.data_, nullptr)) {}
+  DeviceBuffer(DeviceBuffer&& other) noexcept
+      : probe_(other.probe_), pool_(other.pool_), bytes_(other.bytes_), data_(std::exchange(other.data_, nullptr)) {}
   auto operator=(DeviceBuffer&& other) noexcept -> DeviceBuffer& {
     std::swap(probe_, other.probe_);
+    std::swap(pool_, other.pool_);
     std::swap(bytes_, other.bytes_);
     std::swap(data_, other.data_);
     return *this;
   }
   ~DeviceBuffer() {
     if (!data_) return;
-    probe_->begin_op(OpKind::kFree, "cudaFree", bytes_);
-    check(cudaFree(data_), "cudaFree");
+    probe_->begin_op(OpKind::kFree, pool_ ? "pool_put_back" : "cudaFree", bytes_);
+    if (pool_) {
+      pool_->device.put_back(data_, bytes_);
+    } else {
+      check(cudaFree(data_), "cudaFree");
+    }
     probe_->end_op();
   }
 
@@ -79,9 +121,24 @@ class DeviceBuffer {
 
  private:
   Probe* probe_;
+  MemoryPool* pool_;
   uint64_t bytes_;
   T* data_ = nullptr;
 };
+
+// Uninitialized host memory for a panorama of `bytes` bytes. From a pool it is
+// page-locked, and goes back there when the caller drops the panorama.
+inline auto make_panorama_buffer(Probe& probe, uint64_t bytes) -> decltype(OwnedImage::buffer) {
+  auto* pool = probe.pool;
+  if (!pool) return std::make_unique_for_overwrite<uint8_t[]>(bytes);
+  auto* data = pool->pinned.take(bytes);
+  if (!data) {
+    probe.begin_op(OpKind::kAlloc, "cudaMallocHost", 0);  // 0: no device memory
+    check(cudaMallocHost(&data, bytes), "cudaMallocHost");
+    probe.end_op();
+  }
+  return {(uint8_t*)data, [pool, bytes](uint8_t* block) { pool->pinned.put_back(block, bytes); }};
+}
 
 template <class T>
 auto upload(Probe& probe, const char* name, T* device, const T* host, uint64_t count) -> void {
