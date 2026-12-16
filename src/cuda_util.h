@@ -70,6 +70,14 @@ struct MemoryPool {
   BlockCache pinned;  // page-locked host memory
 };
 
+// The one pool of the versions that reuse memory. Never destroyed: CUDA may
+// already be shut down when static objects are, and the process is about to
+// release the memory anyway.
+inline auto memory_pool() -> MemoryPool& {
+  static auto& pool = *new MemoryPool;
+  return pool;
+}
+
 // Told about every stage and every CUDA operation. This one ignores them, so
 // an unprofiled run pays only for the empty calls.
 struct Probe {
@@ -79,13 +87,14 @@ struct Probe {
   virtual ~Probe() = default;
   virtual auto begin_stage(Stage) -> void {}  // ends the previous stage
   virtual auto end_stages() -> void {}
-  virtual auto begin_op(OpKind, const char* /*name*/, uint64_t /*bytes*/) -> void {}
+  virtual auto begin_op(OpKind, const char* /*name*/, uint64_t /*bytes*/, cudaStream_t = nullptr) -> void {}
   virtual auto end_op() -> void {}
 };
 
 // Uninitialized device array. Frees itself, or goes back to the pool it came
 // from; move-only. The pool may hand out a block that queued kernels still use:
-// later work runs after them, as everything is launched on one stream.
+// later work runs after them, as kernels are all launched on the default stream.
+// Copies on other streams need a buffer no queued kernel uses.
 template <class T>
 class DeviceBuffer {
  public:
@@ -144,6 +153,16 @@ template <class T>
 auto upload(Probe& probe, const char* name, T* device, const T* host, uint64_t count) -> void {
   probe.begin_op(OpKind::kCopy, name, count * sizeof(T));
   check(cudaMemcpy(device, host, count * sizeof(T), cudaMemcpyHostToDevice), name);
+  probe.end_op();
+}
+
+// Returns before the copy is done, if `host` is page-locked. `host` must live
+// and stay unchanged until then.
+template <class T>
+auto upload_async(Probe& probe, const char* name, T* device, const T* host, uint64_t count, cudaStream_t stream)
+    -> void {
+  probe.begin_op(OpKind::kCopy, name, count * sizeof(T), stream);
+  check(cudaMemcpyAsync(device, host, count * sizeof(T), cudaMemcpyHostToDevice, stream), name);
   probe.end_op();
 }
 

@@ -15,6 +15,8 @@
 //   B. Stages: the device is synchronized at every stage boundary, so the CPU
 //      clock there is valid and no stage pays for another's queued work. A
 //      cudaEvent pair also gives the time between the same points on the GPU.
+//      Work a version overlaps across stages (V4's uploads) is forced apart, so
+//      the stages then add up to more than A.
 //   C. Operations: a cudaEvent pair around each launch and copy, read back only
 //      after the run. Allocation and release are host calls, timed by the CPU
 //      clock; cudaFree waits for queued kernels, so this pass synchronizes
@@ -58,7 +60,7 @@ constexpr auto kStageCount = (int32_t)Stage::kCount;
 
 // Every version that reports to a probe, by its number. V0 has profile_v0.
 using ProbedStitchFn = auto (*)(ImageView images[2], Probe& probe) -> std::optional<OwnedImage>;
-constexpr ProbedStitchFn kProbedVersions[] = {nullptr, stitch_v1, stitch_v2, stitch_v3};
+constexpr ProbedStitchFn kProbedVersions[] = {nullptr, stitch_v1, stitch_v2, stitch_v3, stitch_v4};
 static_assert(std::size(kProbedVersions) == kVersionCount, "add the new version here");
 
 struct StageInfo {
@@ -95,7 +97,9 @@ auto elapsed_ms(cudaEvent_t start, cudaEvent_t end) -> double {
   return (double)ms;
 }
 
-auto record(cudaEvent_t event) -> void { check(cudaEventRecord(event), "cudaEventRecord"); }
+auto record(cudaEvent_t event, cudaStream_t stream = nullptr) -> void {
+  check(cudaEventRecord(event, stream), "cudaEventRecord");
+}
 
 // Events created up front, so creating them isn't timed.
 class EventPool {
@@ -179,7 +183,7 @@ struct OpTotal {
 // Counts timed operations, to size the event pool.
 struct CountingProbe final : Probe {
   uint64_t events = 0;
-  auto begin_op(OpKind, const char*, uint64_t) -> void override { events += 2; }
+  auto begin_op(OpKind, const char*, uint64_t, cudaStream_t) -> void override { events += 2; }
 };
 
 class OpProbe final : public Probe {
@@ -187,8 +191,8 @@ class OpProbe final : public Probe {
   explicit OpProbe(uint64_t events) : events_(events) { ops_.reserve(events / 2); }
 
   auto begin_stage(Stage stage) -> void override { stage_ = (int32_t)stage; }
-  auto begin_op(OpKind kind, const char* name, uint64_t bytes) -> void override {
-    ops_.push_back(Op{.stage = stage_, .kind = kind, .name = name, .bytes = bytes});
+  auto begin_op(OpKind kind, const char* name, uint64_t bytes, cudaStream_t stream) -> void override {
+    ops_.push_back(Op{.stage = stage_, .kind = kind, .name = name, .bytes = bytes, .stream = stream});
     auto& op = ops_.back();
     if (kind == OpKind::kAlloc) peak_ = std::max(peak_, allocated_ += bytes);
     if (kind == OpKind::kFree) allocated_ -= bytes;
@@ -198,7 +202,7 @@ class OpProbe final : public Probe {
     } else {
       op.start = events_.next();
       op.end = events_.next();
-      record(op.start);
+      record(op.start, stream);
     }
   }
   auto end_op() -> void override {
@@ -206,7 +210,7 @@ class OpProbe final : public Probe {
     if (on_host(op.kind)) {
       op.ms = ms_since(start_time_);
     } else {
-      record(op.end);
+      record(op.end, op.stream);
     }
   }
 
@@ -231,6 +235,7 @@ class OpProbe final : public Probe {
     OpKind kind;
     const char* name;
     uint64_t bytes;
+    cudaStream_t stream;  // its events go there too
     cudaEvent_t start{}, end{};
     double ms = 0;
   };

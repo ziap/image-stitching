@@ -17,6 +17,7 @@
 #include "v1.h"
 #include "v2.h"
 #include "v3.h"
+#include "v4.h"
 #endif
 
 struct Version {
@@ -32,6 +33,7 @@ inline constexpr Version kVersions[] = {
     {.stitch = stitch_v1},
     {.stitch = stitch_v2},
     {.stitch = stitch_v3, .place_input = pinned_copy},
+    {.stitch = stitch_v4, .place_input = pinned_copy},
 #endif
 };
 inline constexpr auto kVersionCount = (int32_t)std::size(kVersions);

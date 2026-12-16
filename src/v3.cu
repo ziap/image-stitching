@@ -16,17 +16,6 @@
 #include "cuda_util.h"
 #include "v2.h"
 
-namespace {
-
-// Never destroyed: CUDA may already be shut down when static objects are, and
-// the process is about to release the memory anyway.
-auto memory_pool() -> MemoryPool& {
-  static auto& pool = *new MemoryPool;
-  return pool;
-}
-
-}  // namespace
-
 auto stitch_v3(ImageView images[2], Probe& probe) -> std::optional<OwnedImage> {
   probe.pool = &memory_pool();
   auto panorama = stitch_v2(images, probe);

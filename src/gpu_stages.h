@@ -66,23 +66,22 @@ constexpr auto scan_chunks(uint32_t n) -> uint32_t { return (n + kScanChunk - 1)
 // status per chunk.
 constexpr auto scan_scratch_size(uint32_t n) -> uint32_t { return 1 + scan_chunks(n); }
 
-// offsets[i] = values[0] + ... + values[i - 1] for i <= n, in one launch:
-// offsets[n] is the total, which must be below 2^30. `scratch` must be zeroed.
-__global__ void exclusive_scan_kernel(uint32_t n, const uint32_t* values, uint32_t* offsets, uint32_t* scratch) {
-  __shared__ uint32_t sums[2][kScanThreads];
-  __shared__ uint32_t chunk_shared, before_shared;
-  const auto t = threadIdx.x;
-
-  // Chunks are handed out in the order blocks start, not by blockIdx. Every
-  // earlier chunk then belongs to a running or finished block, so waiting for
-  // one below always ends.
-  if (t == 0) chunk_shared = atomicAdd(&scratch[0], 1u);
+// The chunk this block scans. Chunks are handed out in the order blocks start,
+// not by blockIdx. Every earlier chunk then belongs to a running or finished
+// block, so waiting for one in sum_before always ends.
+__device__ auto take_chunk(uint32_t* scratch) -> uint32_t {
+  __shared__ uint32_t chunk_shared;
+  if (threadIdx.x == 0) chunk_shared = atomicAdd(&scratch[0], 1u);
   __syncthreads();
-  const auto chunk = chunk_shared;
-  const auto first = chunk * kScanChunk + t * kScanPerThread;
+  return chunk_shared;
+}
 
-  auto sum = uint32_t{0};
-  for (auto i = first; i < first + kScanPerThread && i < n; ++i) sum += values[i];
+// The sum of everything before this thread's elements, which add up to `sum`:
+// in earlier chunks, and in this one.
+__device__ auto sum_before(uint32_t chunk, uint32_t sum, uint32_t* scratch) -> uint32_t {
+  __shared__ uint32_t sums[2][kScanThreads];
+  __shared__ uint32_t before_shared;
+  const auto t = threadIdx.x;
   sums[0][t] = sum;
   __syncthreads();
 
@@ -115,7 +114,18 @@ __global__ void exclusive_scan_kernel(uint32_t n, const uint32_t* values, uint32
   }
   __syncthreads();
 
-  auto offset = before_shared + (t > 0 ? sums[cur][t - 1] : 0);
+  return before_shared + (t > 0 ? sums[cur][t - 1] : 0);
+}
+
+// offsets[i] = values[0] + ... + values[i - 1] for i <= n, in one launch:
+// offsets[n] is the total, which must be below 2^30. `scratch` must be zeroed.
+__global__ void exclusive_scan_kernel(uint32_t n, const uint32_t* values, uint32_t* offsets, uint32_t* scratch) {
+  const auto chunk = take_chunk(scratch);
+  const auto first = chunk * kScanChunk + threadIdx.x * kScanPerThread;
+  auto sum = uint32_t{0};
+  for (auto i = first; i < first + kScanPerThread && i < n; ++i) sum += values[i];
+
+  auto offset = sum_before(chunk, sum, scratch);
   for (auto i = first; i < first + kScanPerThread && i < n; ++i) {
     offsets[i] = offset;
     offset += values[i];

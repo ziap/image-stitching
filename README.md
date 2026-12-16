@@ -19,7 +19,7 @@ version of the program implements the same methods with the same parameters
 | V1, basic CUDA | stages 1, 2 and 6b on the GPU; 3 to 5 still on the CPU |
 | V2, description and matching on the GPU | done: only RANSAC and the warp setup are left on the CPU |
 | V3, reused memory | done: V2 with device buffers and the panorama's host memory kept between runs, and page-locked input images |
-| V4+, optimized CUDA | planned |
+| V4, fewer launches | done: V3 with one sort for every level of both images, and overlapped uploads |
 
 ## Walkthrough on the indoor pair
 
@@ -235,6 +235,15 @@ Everything is integer, so the result still equals V0's byte for byte.
 
 The kernels are V2's.
 
+## V4: fewer launches, overlapped uploads
+
+**Why:** on a Tesla T4, V3's top-K sort took 8.2 ms, 9.3 ms and 10.3 ms (small, medium, large) out of 18, 23 and 45 ms. It made 3,600 of the 3,756 launches, most lasting a few microseconds. The CPU also waited for the GPU at each of the 16 levels to learn how many candidates to sort.
+
+- **One sort:** each level of each image puts its candidates in its own slot. One download then gives all 16 counts, a kernel packs the candidates together, and they are sorted at once, with the level above the score in the key.
+- **One launch per pass instead of four:** packing also counts, for every bit, the keys that have it set. A pass then knows where the zeros start, so the flags, their prefix sum and the move to the new positions fit in one kernel (the idea of Onesweep, with 1-bit digits). One clear covers every pass.
+- **Fewer passes:** bits above the largest score found are skipped.
+- **Overlapped uploads:** both images are uploaded on a second stream. The GPU preprocesses A while B is still arriving, and events make each image's kernels wait only for its own upload.
+
 ## Profiling the GPU versions
 
 ```sh
@@ -277,9 +286,11 @@ src/cpu_stages.h      stages 3 to 5 on the CPU, used by V0 and V1
 src/cuda_util.h       CUDA buffers, copies, launches and profiling hooks
 src/v0.{h,cpp}        V0: sequential reference implementation
 src/gpu_stages.h      V1's kernels for stages 1, 2 and 6b, prefix sum and radix sort
+src/gpu_features.h    V2's kernels for stages 3 and 4
 src/v1.{h,cu}         V1: basic CUDA
 src/v2.{h,cu}         V2: V1 plus description and matching on the GPU
 src/v3.{h,cu}         V3: V2 with memory reused between runs and page-locked inputs
+src/v4.{h,cu}         V4: V3 with one sort for both images and overlapped uploads
 src/versions.h        table of every version
 src/main.cpp          command line, image I/O, version dispatch, timing
 tools/                BRIEF pattern generator, README stage renderer, verifier, profilers
@@ -301,6 +312,7 @@ test-images/          test pairs, sources, README illustrations
 - G. Golub, C. Van Loan. *Matrix Computations*, 4th ed., §5.3. (Householder QR; the same scheme as mpmath's `linalg.householder`)
 - H.-Y. Shum, R. Szeliski. *Construction of panoramic image mosaics with global and local alignment.* IJCV 2000. (focal length from a homography)
 - R. Szeliski. *Computer Vision: Algorithms and Applications*, 2nd ed., 2022.
+- A. Adinets, D. Merrill. *Onesweep: A faster least significant digit radix sort for GPUs.* arXiv:2206.01784, 2022.
 - D. Merrill, M. Garland. *Single-pass parallel prefix scan with decoupled look-back.* NVIDIA NVR-2016-002, 2016.
 - W. D. Hillis, G. L. Steele. *Data parallel algorithms.* CACM 1986. (scan within a block)
 - G. Blelloch. *Prefix sums and their applications.* CMU-CS-90-190, 1990. (compaction, radix sort split)

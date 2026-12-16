@@ -40,7 +40,7 @@ COPY_GROUPS = {
     "panorama": "Copy: panorama to CPU",
 }
 FEATURE_COPY = "Copy: data for the CPU stages"
-SORT_STEPS = {"sort_bit_flags", "sort_scan", "sort_scatter", "scan_clear"}  # nearly all clears are the sort's
+SORT_STEPS = {"sort_bit_flags", "sort_scan", "sort_scatter", "sort_pack", "sort_pass", "sort_clear"}
 SORT = "Kernel: top-K radix sort"
 ALLOCATION = "Device allocation and release"
 OVERHEAD = "Launch overhead and waiting (GPU stages)"
@@ -68,15 +68,21 @@ def kernel_ms(op, event_overhead_us):
     return max(0.0, float(op["total_ms"]) - int(op["calls"]) * event_overhead_us / 1000)
 
 
+def sort_steps(ops):
+    """Names of the sort's kernels. Where it has its own scans (up to V3), nearly all scan clears are for them."""
+    return SORT_STEPS | ({"scan_clear"} if any(o["name"] == "sort_scan" for o in ops) else set())
+
+
 def costs_of(stages, ops, event_overhead_us):
     """Splits one run's wall time into parts that do not overlap: {name: ms}."""
     costs = defaultdict(float)
+    steps = sort_steps(ops)
     inside = defaultdict(float)  # per stage
     for op in ops:
         name = op["name"]
         if op["kind"] == "kernel":
             ms = kernel_ms(op, event_overhead_us)
-            costs[SORT if name in SORT_STEPS else f"Kernel: {name}"] += ms
+            costs[SORT if name in steps else f"Kernel: {name}"] += ms
         else:
             ms = float(op["total_ms"])
             costs[COPY_GROUPS.get(name, "Copy: small (tables, counts)") if op["kind"] == "copy" else ALLOCATION] += ms
@@ -112,7 +118,7 @@ def load_version(results, version, size):
             "names": {s["stage"]: s["name"] for s in stages},
             "costs": costs_of(stages, ops, overhead),
             "kernel_ms": sum(kernel_ms(o, overhead) for o in ops if o["kind"] == "kernel"),
-            "sort_launches": sum(int(o["calls"]) for o in ops if o["name"] in SORT_STEPS),
+            "sort_launches": sum(int(o["calls"]) for o in ops if o["name"] in sort_steps(ops)),
         })
     if not runs:
         return None
@@ -166,7 +172,8 @@ def scenarios_of(d):
             c.get(SORT, 0.0) + overhead * d["sort_launches"] / d["launches"],
         "Launch overhead of everything else": overhead * (1 - d["sort_launches"] / d["launches"]),
         "Faster detection kernels (stage 2 without the sort)": kernels(
-            "fast_corners", "harris_scores", "local_maxima", "candidate_scan", "gather_candidates", "take_strongest"),
+            "fast_corners", "harris_scores", "local_maxima", "candidate_scan", "gather_candidates", "take_strongest",
+            "scan_clear", "stats_clear"),
         "Faster preprocessing kernels": kernels("to_gray", "downscale", "blur_horizontal", "blur_vertical"),
         "Faster description and matching kernels": kernels(
             "orientation_bins", "describe", "nearest_neighbors", "match_flags", "match_scan", "gather_matches"),
@@ -332,7 +339,8 @@ def write_report(results):
         line("Peak device memory (MB)", "peak_mb", 1),
         ["Stages with probes / end to end without"] + [f"{total[s] / now[s]['total']:.2f}" for s in sizes],
     ]))
-    md.append("The last row is the cost of measuring: near 1, the stage times can be trusted.\n")
+    md.append("The last row is the cost of measuring: near 1, the stage times can be trusted. From V4 on, part of it is "
+              "the upload of image B, which normally overlaps preprocessing but not when stages are timed apart.\n")
 
     nsys, missing = {}, []
     for v in versions[1:]:
