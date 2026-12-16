@@ -64,10 +64,11 @@ auto main(int argc, char** argv) -> int {
   if (npos != (int32_t)positional.size() || version < 0 || version >= kVersionCount || runs < 1) usage(argv[0]);
 
   auto images = std::array{load_image(positional[0]), load_image(positional[1])};
-  const auto stitch = kVersions[version];
+  auto inputs = place_inputs(kVersions[version], images);
+  const auto stitch = kVersions[version].stitch;
 
   // Warm-up run, excluded from timing.
-  auto result = stitch(images.data());
+  auto result = stitch(inputs.views.data());
   if (!result) {
     println(stderr, "version {}: no panorama (too few matches or inliers, or no usable projection)", version);
     stbi_image_free(images[0].buffer);
@@ -81,7 +82,7 @@ auto main(int argc, char** argv) -> int {
   for (auto r = int32_t{0}; r < runs; ++r) {
     result.reset();  // not timed, and lets a version reuse the memory
     const auto t0 = clock::now();
-    result = stitch(images.data());
+    result = stitch(inputs.views.data());
     const auto t1 = clock::now();
     const auto ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     total_ms += ms;

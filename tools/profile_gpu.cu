@@ -414,7 +414,7 @@ auto measure_event_overhead_us() -> double {
 }
 
 auto measure(int32_t version, ImageView images[2], uint32_t out_width, uint32_t out_height, int32_t runs) -> Report {
-  const auto stitch = kVersions[version];
+  const auto stitch = kVersions[version].stitch;
   const auto stitch_probed = kProbedVersions[version];
   auto r = Report{.gpu = gpu_name(), .version = version, .width = images[0].width, .height = images[0].height, .out_width = out_width,
                   .out_height = out_height, .runs = runs, .end_to_end_avg = 0,
@@ -490,8 +490,13 @@ auto main(int argc, char** argv) -> int {
   if (npaths != 2 || runs < 1 || version < 1 || version >= kVersionCount) usage(argv[0]);
   auto images = std::array{load_image(paths[0]), load_image(paths[1])};
 
-  // Warm-up, excluded from timing: creates the CUDA context and loads kernels.
-  auto panorama = kVersions[version](images.data());
+  synchronize();  // creates the CUDA context, so it isn't timed below
+  const auto placing = clock::now();
+  auto inputs = place_inputs(kVersions[version], images);
+  const auto placing_ms = ms_since(placing);
+
+  // Warm-up, excluded from timing: loads the kernels.
+  auto panorama = kVersions[version].stitch(inputs.views.data());
   if (!panorama) {
     println(stderr, "no panorama for this pair; nothing to profile");
     return 1;
@@ -503,12 +508,14 @@ auto main(int argc, char** argv) -> int {
     synchronize();
     nvtxRangePushA("run");
     auto probe = NvtxProbe{};
-    const auto result = kProbedVersions[version](images.data(), probe);
+    const auto result = kProbedVersions[version](inputs.views.data(), probe);
     synchronize();
     nvtxRangePop();
   } else {
-    const auto report = measure(version, images.data(), out_width, out_height, runs);
+    const auto report = measure(version, inputs.views.data(), out_width, out_height, runs);
     print_report(report);
+    if (kVersions[version].place_input)
+      println(stdout, "\nCopying the loaded images to page-locked memory: {:.2f} ms, once, not in any time above", placing_ms);
     if (!csv.empty()) write_csv(report, csv);
   }
   for (auto& image : images) stbi_image_free(image.buffer);

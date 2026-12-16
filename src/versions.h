@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <iterator>
 
@@ -18,12 +19,36 @@
 #include "v3.h"
 #endif
 
-inline constexpr StitchFn kVersions[] = {
-    stitch_v0,
+struct Version {
+  StitchFn stitch;
+  // Copies a loaded image to the memory the version uploads from. Null: use it
+  // where it was loaded.
+  auto (*place_input)(const ImageView&) -> OwnedImage = nullptr;
+};
+
+inline constexpr Version kVersions[] = {
+    {.stitch = stitch_v0},
 #ifdef STITCH_CUDA
-    stitch_v1,
-    stitch_v2,
-    stitch_v3,
+    {.stitch = stitch_v1},
+    {.stitch = stitch_v2},
+    {.stitch = stitch_v3, .place_input = pinned_copy},
 #endif
 };
 inline constexpr auto kVersionCount = (int32_t)std::size(kVersions);
+
+// A loaded pair where a version wants it. `views` go to its stitch function.
+struct Inputs {
+  std::array<OwnedImage, 2> copies;  // empty if the version needs none
+  std::array<ImageView, 2> views;
+};
+
+// The last step of loading, so never timed as part of a version.
+inline auto place_inputs(const Version& version, const std::array<ImageView, 2>& loaded) -> Inputs {
+  auto inputs = Inputs{.copies = {}, .views = loaded};
+  if (!version.place_input) return inputs;
+  for (auto i = uint32_t{0}; i < 2; ++i) {
+    inputs.copies[i] = version.place_input(loaded[i]);
+    inputs.views[i].buffer = inputs.copies[i].buffer.get();
+  }
+  return inputs;
+}

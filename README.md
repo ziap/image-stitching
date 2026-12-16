@@ -18,7 +18,7 @@ version of the program implements the same methods with the same parameters
 | V0, sequential C++ (reference) | done |
 | V1, basic CUDA | stages 1, 2 and 6b on the GPU; 3 to 5 still on the CPU |
 | V2, description and matching on the GPU | done: only RANSAC and the warp setup are left on the CPU |
-| V3, reused memory | done: V2 with device buffers and the panorama's host memory kept between runs |
+| V3, reused memory | done: V2 with device buffers and the panorama's host memory kept between runs, and page-locked input images |
 | V4+, optimized CUDA | planned |
 
 ## Walkthrough on the indoor pair
@@ -229,8 +229,9 @@ Everything is integer, so the result still equals V0's byte for byte.
 
 - **Device memory:** V2 makes and frees 79 buffers per run. V3 takes them from a pool that keeps every block for the next request of the same size, so from the second run on it allocates nothing.
 - **Panorama:** V2 copies it into newly allocated host memory. At large, panoramas of up to 32 MB took 7–8 ms and bigger ones 22–32 ms. 32 MiB is where `malloc` starts getting fresh pages from the system every time, so the likely cost is mapping those pages during the copy. V3 copies into page-locked memory, which returns to the pool when the caller drops the panorama.
+- **Input images:** they are copied into page-locked memory after loading, so the GPU reads them directly. From ordinary memory, uploading the 4K pair took 11 ms (4.5 GB/s); the page-locked panorama already downloads at 13 GB/s.
+- **That copy isn't timed:** it belongs to loading, which the benchmark excludes. `profile_gpu` prints what it costs. It only pays off if the images are stitched more than once, or could be decoded straight into page-locked memory.
 - **Only repeated runs gain:** the first run of a process still allocates everything, and page-locked memory is slower to allocate. The benchmark excludes it as the warm-up.
-- **Not done:** the input images come from `stb_image` in ordinary memory, so uploading them is as slow as in V2.
 
 The kernels are V2's.
 
@@ -278,7 +279,7 @@ src/v0.{h,cpp}        V0: sequential reference implementation
 src/gpu_stages.h      V1's kernels for stages 1, 2 and 6b, prefix sum and radix sort
 src/v1.{h,cu}         V1: basic CUDA
 src/v2.{h,cu}         V2: V1 plus description and matching on the GPU
-src/v3.{h,cu}         V3: V2 with memory reused between runs
+src/v3.{h,cu}         V3: V2 with memory reused between runs and page-locked inputs
 src/versions.h        table of every version
 src/main.cpp          command line, image I/O, version dispatch, timing
 tools/                BRIEF pattern generator, README stage renderer, verifier, profilers

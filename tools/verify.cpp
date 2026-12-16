@@ -57,9 +57,12 @@ auto main(int argc, char** argv) -> int {
     return 1;
   }
   auto images = std::array{load_image(argv[1]), load_image(argv[2])};
-  const auto expected = kVersions[0](images.data());
+  const auto expected = kVersions[0].stitch(images.data());
   auto ok = true;
-  for (auto v = int32_t{1}; v < kVersionCount; ++v) ok &= compare(v, expected, kVersions[v](images.data()));
+  for (auto v = int32_t{1}; v < kVersionCount; ++v) {
+    auto inputs = place_inputs(kVersions[v], images);
+    ok &= compare(v, expected, kVersions[v].stitch(inputs.views.data()));
+  }
   if (kVersionCount == 1) println(stdout, "only V0 was built; nothing to compare");
   for (auto& image : images) stbi_image_free(image.buffer);
   return ok ? 0 : 1;

@@ -27,6 +27,7 @@ CUDA panorama stitcher (course project, see `requirements.pdf`). Build with `./b
 - `tools/verify.cpp` compares every version with V0. Run it on every pair after changing any version.
 - `src/gpu_stages.h`: V1's kernels for stages 1, 2 and 6b, the prefix sum and the radix sort. A version that replaces one of them defines its own; don't change these, or V1 changes too.
 - V3 has no kernels: it runs `stitch_v2` with a memory pool. Timing loops must drop the previous panorama before the next run, outside the timer, so its page-locked memory can be reused.
+- Programs call `place_inputs` (`versions.h`) after loading, untimed, and pass its `views` to the version. A version that wants its inputs in other memory sets `place_input` in `kVersions`.
 - GPU versions also expose `stitch_vN(images, probe)` for `tools/profile_gpu.cu`; add new ones to its `kProbedVersions`, and to `VERSIONS` in `notebooks/profile.ipynb`.
 - `tools/analyze_profile.py` parses the output of `profile_v0` and `profile_gpu` and groups kernels by the names given to `launch`, so change them together.
 - `vendor/` holds stb headers, pinned to commit `c16853e` (newer master breaks `stbi_write_*`). Don't update them from master. They are included with `-isystem`, so don't fix their warnings.
