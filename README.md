@@ -20,7 +20,6 @@ version of the program implements the same methods with the same parameters
 | V2, description and matching on the GPU | done: only RANSAC and the warp setup are left on the CPU |
 | V3, reused memory | done: V2 with device buffers and the panorama's host memory kept between runs, and page-locked input images |
 | V4, fewer launches | done: V3 with one sort for every level of both images, and overlapped uploads |
-| V5, less work in detection | done: V4 with Harris scores and local maxima computed for FAST corners only |
 
 ## Walkthrough on the indoor pair
 
@@ -245,14 +244,6 @@ The kernels are V2's.
 - **Fewer passes:** bits above the largest score found are skipped.
 - **Overlapped uploads:** both images are uploaded on a second stream. The GPU preprocesses A while B is still arriving, and events make each image's kernels wait only for its own upload.
 
-## V5: detection on FAST corners only
-
-**Why:** on a Tesla T4, V4's detection kernels without the sort took 1.7 ms, 3.6 ms and 13.7 ms (small, medium, large) out of 8.5, 12.4 and 28.9 ms, the largest cost at large. Five kernels visited every pixel of every level, passing maps of 4 to 8 bytes per pixel between them, but only FAST corners can become keypoints.
-
-- **Corner list:** the FAST kernel also runs the prefix sum and writes the corners' positions, in raster order. Most pixels are rejected after 4 of the circle's 16 pixels: an arc of 9 contains one of every two opposite ones.
-- **Harris and local maxima on the list:** one thread scores a corner, then a kernel tests each corner against neighboring corners and packs the maxima, again with the prefix sum inside.
-- **Cost:** the CPU waits for the numbers of corners before launching the second part, and the lists need memory for the case where every pixel is a corner.
-
 ## Profiling the GPU versions
 
 ```sh
@@ -296,12 +287,10 @@ src/cuda_util.h       CUDA buffers, copies, launches and profiling hooks
 src/v0.{h,cpp}        V0: sequential reference implementation
 src/gpu_stages.h      V1's kernels for stages 1, 2 and 6b, prefix sum and radix sort
 src/gpu_features.h    V2's kernels for stages 3 and 4
-src/gpu_batched.h     V4's sort, overlapped uploads and pipeline
 src/v1.{h,cu}         V1: basic CUDA
 src/v2.{h,cu}         V2: V1 plus description and matching on the GPU
 src/v3.{h,cu}         V3: V2 with memory reused between runs and page-locked inputs
 src/v4.{h,cu}         V4: V3 with one sort for both images and overlapped uploads
-src/v5.{h,cu}         V5: V4 with detection on FAST corners only
 src/versions.h        table of every version
 src/main.cpp          command line, image I/O, version dispatch, timing
 tools/                BRIEF pattern generator, README stage renderer, verifier, profilers

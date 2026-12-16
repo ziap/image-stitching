@@ -60,7 +60,7 @@ constexpr auto kStageCount = (int32_t)Stage::kCount;
 
 // Every version that reports to a probe, by its number. V0 has profile_v0.
 using ProbedStitchFn = auto (*)(ImageView images[2], Probe& probe) -> std::optional<OwnedImage>;
-constexpr ProbedStitchFn kProbedVersions[] = {nullptr, stitch_v1, stitch_v2, stitch_v3, stitch_v4, stitch_v5};
+constexpr ProbedStitchFn kProbedVersions[] = {nullptr, stitch_v1, stitch_v2, stitch_v3, stitch_v4};
 static_assert(std::size(kProbedVersions) == kVersionCount, "add the new version here");
 
 struct StageInfo {

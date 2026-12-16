@@ -173,7 +173,7 @@ def scenarios_of(d):
         "Launch overhead of everything else": overhead * (1 - d["sort_launches"] / d["launches"]),
         "Faster detection kernels (stage 2 without the sort)": kernels(
             "fast_corners", "harris_scores", "local_maxima", "candidate_scan", "gather_candidates", "take_strongest",
-            "scan_clear", "stats_clear", "fast_corners_scan", "local_maxima_scan"),
+            "scan_clear", "stats_clear"),
         "Faster preprocessing kernels": kernels("to_gray", "downscale", "blur_horizontal", "blur_vertical"),
         "Faster description and matching kernels": kernels(
             "orientation_bins", "describe", "nearest_neighbors", "match_flags", "match_scan", "gather_matches"),

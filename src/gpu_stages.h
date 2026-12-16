@@ -309,8 +309,12 @@ __device__ auto has_arc(uint32_t circle) -> bool {
   return (run & 0xffff) != 0;
 }
 
-// The FAST test of a pixel in the detection area.
-__device__ auto is_fast_corner(const GrayView& img, const Tables* tables, int32_t x, int32_t y) -> bool {
+__global__ void fast_corners_kernel(uint32_t n, GrayView img, const Tables* tables, uint8_t* is_corner) {
+  const auto i = item_index();
+  if (i >= n) return;
+  const auto x = (int32_t)(i % img.width), y = (int32_t)(i / img.width);
+  is_corner[i] = 0;
+  if (!in_detection_area(img, x, y)) return;
   const auto center = at(img, x, y);
   auto brighter = uint32_t{0}, darker = uint32_t{0};
   for (auto k = int32_t{0}; k < 16; ++k) {
@@ -318,17 +322,16 @@ __device__ auto is_fast_corner(const GrayView& img, const Tables* tables, int32_
     brighter |= (uint32_t)(v > center + kFastThreshold) << k;
     darker |= (uint32_t)(v < center - kFastThreshold) << k;
   }
-  return has_arc(brighter) || has_arc(darker);
+  is_corner[i] = has_arc(brighter) || has_arc(darker);
 }
 
-__global__ void fast_corners_kernel(uint32_t n, GrayView img, const Tables* tables, uint8_t* is_corner) {
+// The Harris score of each FAST corner, kNoScore everywhere else.
+__global__ void harris_scores_kernel(uint32_t n, GrayView img, const uint8_t* is_corner, int64_t* scores) {
   const auto i = item_index();
   if (i >= n) return;
+  scores[i] = kNoScore;
+  if (!is_corner[i]) return;
   const auto x = (int32_t)(i % img.width), y = (int32_t)(i / img.width);
-  is_corner[i] = in_detection_area(img, x, y) && is_fast_corner(img, tables, x, y);
-}
-
-__device__ auto harris_score(const GrayView& img, int32_t x, int32_t y) -> int64_t {
   auto a = int64_t{0}, b = int64_t{0}, c = int64_t{0};
   for (auto wy = y - kHarrisRadius; wy <= y + kHarrisRadius; ++wy) {
     for (auto wx = x - kHarrisRadius; wx <= x + kHarrisRadius; ++wx) {
@@ -342,14 +345,7 @@ __device__ auto harris_score(const GrayView& img, int32_t x, int32_t y) -> int64
       c += ix * iy;
     }
   }
-  return kHarrisKInv * (a * b - c * c) - (a + b) * (a + b);
-}
-
-// The Harris score of each FAST corner, kNoScore everywhere else.
-__global__ void harris_scores_kernel(uint32_t n, GrayView img, const uint8_t* is_corner, int64_t* scores) {
-  const auto i = item_index();
-  if (i >= n) return;
-  scores[i] = is_corner[i] ? harris_score(img, (int32_t)(i % img.width), (int32_t)(i / img.width)) : kNoScore;
+  scores[i] = kHarrisKInv * (a * b - c * c) - (a + b) * (a + b);
 }
 
 // Flags positive scores that beat every neighbor within kNmsRadius; the earlier
