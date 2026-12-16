@@ -131,7 +131,10 @@ STITCH_HD inline auto normalization(const Correspondence* cs, uint32_t n, Point2
   cx /= n;
   cy /= n;
   auto mean = 0.0f;
-  for (auto i = uint32_t{0}; i < n; ++i) mean += std::hypot((cs[i].*side).x - cx, (cs[i].*side).y - cy);
+  for (auto i = uint32_t{0}; i < n; ++i) {
+    const auto dx = (cs[i].*side).x - cx, dy = (cs[i].*side).y - cy;
+    mean += std::sqrt(dx * dx + dy * dy);  // not hypot: CUDA rounds that differently
+  }
   mean /= n;
   const auto s = mean > kSingularTolerance ? std::numbers::sqrt2_v<float> / mean : 1.0f;
   return Normalization{.s = s, .tx = -s * cx, .ty = -s * cy};
@@ -581,7 +584,7 @@ STITCH_HD inline auto sample_bilinear(const ImageView& img, Point2 q, std::array
 // Canvas pixel (cx, cy): pulled from A and B through `mapping`, feathered where
 // both cover it. Leaves dst alone when neither does.
 template <class Mapping>
-STITCH_HD inline auto blend_pixel(const ImageView& a, const ImageView& b, const Mapping& mapping, uint32_t cx,
+[[gnu::always_inline]] STITCH_HD inline auto blend_pixel(const ImageView& a, const ImageView& b, const Mapping& mapping, uint32_t cx,
                                   uint32_t cy, uint8_t* dst) -> void {
   auto qa = Point2{}, qb = Point2{};
   const auto in_a = mapping.to_a(cx, cy, qa) && inside(a, qa);

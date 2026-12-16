@@ -172,7 +172,7 @@ CXX=clang++ ./build.sh  # or clang++
 
 ```sh
 $ ./build/stitch test-images/small/img5.jpg test-images/small/img6.jpg pano.jpg --version 0
-version 0: 1280x720 + 1280x720 -> 1667x742, avg 138.505 ms, min 137.603 ms over 5 runs
+version 0: 1280x720 + 1280x720 -> 1667x742, avg 137.507 ms, min 136.691 ms over 5 runs
 ```
 
 To regenerate this README's illustrations:
@@ -205,9 +205,9 @@ The indoor pair, end to end. Single thread, AMD Ryzen 5 5600G, clang 21,
 
 | Input | Panorama | V0 time |
 |---|---|---|
-| 1280×720 | 1667×742 | 139 ms |
-| 1920×1080 | 2493×1111 | 282 ms |
-| 3840×2160 | 4971×2220 | 1096 ms |
+| 1280×720 | 1667×742 | 138 ms |
+| 1920×1080 | 2493×1111 | 280 ms |
+| 3840×2160 | 4971×2220 | 1086 ms |
 
 Per-stage timings and the CUDA versions are next.
 
