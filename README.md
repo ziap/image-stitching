@@ -255,6 +255,8 @@ It reports time per stage, per kernel, for copies and for allocation. Timers dis
 
 [`notebooks/profile.ipynb`](notebooks/profile.ipynb) does it all on Colab: builds, verifies, profiles every version on the team's photos, and packs the results into `profile_report.zip`.
 
+[`notebooks/report.ipynb`](notebooks/report.ipynb) is the project report. It runs the same measurements itself, on Colab, so its tables and charts all come from one session.
+
 ## Results so far (V0)
 
 The indoor pair, end to end. Single thread, AMD Ryzen 5 5600G, clang 21,
@@ -294,7 +296,7 @@ src/v4.{h,cu}         V4: V3 with one sort for both images and overlapped upload
 src/versions.h        table of every version
 src/main.cpp          command line, image I/O, version dispatch, timing
 tools/                BRIEF pattern generator, README stage renderer, verifier, profilers
-notebooks/            Colab profiling notebook
+notebooks/            Colab notebooks: profiling, and the project report
 generated/            build output: brief_pattern.h (gitignored)
 vendor/               stb_image, stb_image_write (pinned)
 test-images/          test pairs, sources, README illustrations

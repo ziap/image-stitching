@@ -30,6 +30,7 @@ CUDA panorama stitcher (course project, see `requirements.pdf`). Build with `./b
 - Programs call `place_inputs` (`versions.h`) after loading, untimed, and pass its `views` to the version. A version that wants its inputs in other memory sets `place_input` in `kVersions`.
 - GPU versions also expose `stitch_vN(images, probe)` for `tools/profile_gpu.cu`; add new ones to its `kProbedVersions`, and to `VERSIONS` in `notebooks/profile.ipynb`.
 - `tools/analyze_profile.py` parses the output of `profile_v0` and `profile_gpu` and groups kernels by the names given to `launch`, so change them together.
+- `notebooks/report.ipynb` is the final report. Text in it must not state a measured number unless an output cell shows it; cells marked "TO FILL IN" wait for a Colab run. It shows excerpts of the source by their first and last lines (`show_code`), so re-run it after changing those.
 - `vendor/` holds stb headers, pinned to commit `c16853e` (newer master breaks `stbi_write_*`). Don't update them from master. They are included with `-isystem`, so don't fix their warnings.
 - `generated/brief_pattern.h` (gitignored) is written on every build by `tools/gen_brief_pattern.cpp`, which `build.sh` compiles and runs. Its output depends only on `kBriefSeed` in `common.h`; never edit it by hand.
 - `src/rng.h` (`Generator`) is the one seeded RNG for the app and tools. Anything random (pattern, RANSAC sampling) draws from it with a seed in `common.h`, never from `rand()` or `<random>`.
